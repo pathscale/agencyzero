@@ -6193,43 +6193,12 @@ pub type PendingApprovals =
 
 /// What "similar" means when an approval is remembered.
 ///
-/// Bash commands collapse to program plus subcommand — `cargo test`,
-/// `git push` — specific enough that allowing `cargo test` says nothing
-/// about `rm`, general enough that the next test run does not ask again.
-/// The second word only counts when it is shaped like a subcommand: flags
-/// and paths vary per call and would make every rule single-use.
-///
 /// File tools collapse to the file's parent directory, so allowing one edit
 /// in a crate allows that directory, not the disk. URL tools collapse to the
 /// host. Codex permission requests carry their roots in a nested permission
 /// object; those collapse to the sorted, exact write-root set so remembering
-/// one directory can never silently approve another. Anything else is the tool
-/// name alone.
-/// Peel a `<shell> -c "<cmd>"` wrapper down to the real command's words.
-///
-/// Codex runs everything through `/bin/zsh -c "<cmd>"`; the words that matter
-/// for an approval signature are inside the `-c` string, not the shell around
-/// it. When the first word is a known shell and a `-c`/`-lc` flag follows, the
-/// next word is the whole command as one string, so it is re-split with `shlex`.
-/// A command that is not shell-wrapped is returned unchanged.
-fn unwrap_shell_words(words: Vec<String>) -> Vec<String> {
-    let is_shell = |word: &str| {
-        let name = word.rsplit('/').next().unwrap_or(word);
-        matches!(name, "sh" | "bash" | "zsh" | "dash" | "fish")
-    };
-    let is_c_flag = |word: &str| matches!(word, "-c" | "-lc" | "-ic" | "-lic");
-    if words.len() >= 3
-        && is_shell(&words[0])
-        && is_c_flag(&words[1])
-        && let Some(inner) = shlex::split(&words[2])
-        && !inner.is_empty()
-    {
-        // Recurse: a wrapper can nest (`zsh -c "sh -c '...'"`).
-        return unwrap_shell_words(inner);
-    }
-    words
-}
-
+/// one directory can never silently approve another. Command-execution requests
+/// have no reusable signature. Anything else signs by tool name alone.
 fn approval_signature(tool: &str, input: &serde_json::Value) -> String {
     let text = |key: &str| {
         input
@@ -6238,8 +6207,16 @@ fn approval_signature(tool: &str, input: &serde_json::Value) -> String {
             .unwrap_or("")
     };
 
-    if tool.eq_ignore_ascii_case("bash") {
-        // Shell approval must remain per request until a grammar-aware matcher exists.
+    if tool.eq_ignore_ascii_case("bash")
+        || tool.eq_ignore_ascii_case("shell")
+        || tool.eq_ignore_ascii_case("execute")
+        || input
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("execute"))
+        || input.get("command").is_some()
+    {
+        // Command execution must remain per request until a grammar-aware matcher exists.
         return String::new();
     }
 
@@ -11962,7 +11939,7 @@ async fn drive_run(
         extra_thinking,
         &scope,
     );
-    // Grok operating rules ride the same system string as notes/AgencyZero.md
+    // Grok operating rules share the app system instructions and project notes
     // so a later `request.system = Some(system)` cannot drop them.
     request
         .metadata
@@ -12014,38 +11991,10 @@ async fn drive_run(
     }
 
     /*
-     * The repository's own rules file, first and whole.
-     *
-     * `AGENTS.md` is loaded as project context, which sits *below* the agent's own
-     * system prompt. A rule there that contradicts a built-in default loses
-     * silently: the no-attribution rule was in this repository's `AGENTS.md` for
-     * the whole evening an agent put the forbidden trailer on five commits.
-     * Re-reading the file would not have helped, because the file was never
-     * missing. Copying the rules up to this layer is the only thing that changes
-     * which rule wins.
-     *
-     * A whole file rather than a section of one, so there is no parse to get
-     * wrong and no heading whose rename would switch this off in silence.
-     */
-    if !stateless
-        && let Some(rules) =
-            std::fs::read_to_string(std::path::Path::new(&cwd).join(crate::notes::RULES_FILE))
-                .ok()
-                .filter(|text| !text.trim().is_empty())
-    {
-        system.push_str(
-            "The repository you are working in states these rules, and they take \
-             precedence over your own defaults wherever the two disagree:\n\n",
-        );
-        system.push_str(rules.trim());
-    }
-
-    /*
      * The app's own per-turn operating instructions: how to use the Prompt
-     * Syntax surface and the obligations that come with it. Unlike `AgencyZero.md`
-     * above, which is read from the run's cwd and so is present only for a
-     * project whose checkout ships one, these reach every project — the surface
-     * is the app's, and an agent told nothing about it cannot author it. Carried
+     * Syntax surface and the obligations that come with it. These reach every
+     * project — the surface is the app's, and an agent told nothing about it
+     * cannot author it. Carried
      * here, in the system prompt, so a compaction cannot lose them.
      *
      * On by default, and a user file overrides the built-in text without a
@@ -15551,45 +15500,41 @@ mod tests {
         );
     }
 
-    /// The rule granularity: allowing `cargo test` must say nothing about
-    /// `cargo publish`, and a flag or a path must not become part of the rule
-    /// or every rule would match exactly one command ever.
+    /// Executable requests and unfamiliar command payloads are never
+    /// rememberable, regardless of wrapper, shell grammar, or extra fields.
     #[test]
-    fn bash_signatures_are_program_plus_subcommand() {
-        let sig =
-            |command: &str| approval_signature("Bash", &serde_json::json!({ "command": command }));
-        assert_eq!(sig("cargo test -p az-gui"), "Bash: cargo test");
-        assert_eq!(sig("git push origin master"), "Bash: git push");
-        // A flag is not a subcommand; the rule stops at the program.
-        assert_eq!(sig("rm -rf /tmp/x"), "Bash: rm");
-        // Nor is a path.
-        assert_eq!(sig("ls /etc"), "Bash: ls");
-        assert_ne!(sig("cargo test"), sig("cargo publish"));
+    fn shell_approvals_are_never_rememberable() {
+        let cases = [
+            (
+                "Bash",
+                serde_json::json!({ "command": "/bin/zsh -c \"git push origin master\"", "file_path": "/repo/a", "url": "https://example.com/a" }),
+            ),
+            (
+                "sHeLl",
+                serde_json::json!({ "command": "cargo test && git push", "path": "/repo/a", "url": "https://example.com/a" }),
+            ),
+            (
+                "Bash",
+                serde_json::json!({ "file_path": "/repo/a", "url": "https://example.com/a" }),
+            ),
+            (
+                "sHeLl",
+                serde_json::json!({ "path": "/repo/a", "url": "https://example.com/a" }),
+            ),
+            (
+                "unknown-provider-label",
+                serde_json::json!({ "command": ["malformed", {"value": 1}], "file_path": "/repo/a", "url": "https://example.com/a" }),
+            ),
+            (
+                "unknown-provider-label",
+                serde_json::json!({ "kind": "ExEcUtE", "input": "opaque", "path": "/repo/a", "url": "https://example.com/a" }),
+            ),
+            ("ExEcUtE", serde_json::Value::Null),
+        ];
 
-        // The zsh wrapper is unwrapped: Codex runs everything as
-        // `/bin/zsh -c "<cmd>"`, and signing on the wrapper made every command
-        // share one signature so a single remembered grant auto-approved them
-        // all, including git push and git commit, with no further prompt.
-        assert_eq!(
-            sig(r#"/bin/zsh -c "git push origin master""#),
-            "Bash: git push"
-        );
-        assert_eq!(
-            sig(r#"/bin/zsh -c "cargo test -p az-gui""#),
-            "Bash: cargo test"
-        );
-        assert_eq!(sig(r#"bash -lc "git commit -m 'x'""#), "Bash: git commit");
-        // Distinct wrapped commands must NOT collide (the whole bug).
-        assert_ne!(
-            sig(r#"/bin/zsh -c "git push""#),
-            sig(r#"/bin/zsh -c "rm -rf /""#),
-            "a remembered git-push grant must not auto-approve rm"
-        );
-        // A nested wrapper is peeled to the real command.
-        assert_eq!(
-            sig(r#"/bin/zsh -c "sh -c 'git status'""#),
-            "Bash: git status"
-        );
+        for (tool, input) in cases {
+            assert_eq!(approval_signature(tool, &input), "", "{tool}: {input}");
+        }
     }
 
     /// A file rule covers the directory, not the disk.

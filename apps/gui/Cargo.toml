@@ -78,7 +78,6 @@ promptsyntax = "^0.2"
 # fails its no_std heap branch because the vec macro is not imported, so keep
 # the compatible transitive graph on the last compiling release.
 tinyvec = "=1.12.0"
-shlex = "1.3"
 az-core.workspace = true
 # Shared with the migration and headless tools so one schema cannot resolve
 # against a different WorkTable implementation.

@@ -61,25 +61,6 @@ pub fn notes_key(project_id: &str) -> String {
     format!("notes:{project_id}")
 }
 
-/// The file a repository puts in front of the agent on every turn.
-///
-/// Whole-file rather than a section of one. An earlier version lifted a named
-/// heading out of `AGENTS.md`, which meant the mechanism could be switched off by
-/// renaming a heading, and nobody would see it happen. A dedicated file has no
-/// such edge: it is either there and included, or it is not there.
-///
-/// # Why any of this exists
-///
-/// `AGENTS.md` loads as project context, which sits below the agent's own system
-/// prompt. A rule there that contradicts a built-in default loses, silently, and the
-/// cost only shows up later: this repository forbade AI attribution for the whole
-/// evening an agent put the forbidden trailer on five commits, with the file in
-/// context throughout.
-///
-/// Presence was never the problem, so re-reading would not have helped. Precedence
-/// is, and the only lever for precedence is which layer the text arrives in.
-pub const RULES_FILE: &str = "AgencyZero.md";
-
 /// Whether this project takes knowledge checkpoints as its context fills.
 pub fn checkpoints_key(project_id: &str) -> String {
     format!("checkpoints:{project_id}")
