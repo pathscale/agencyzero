@@ -9,8 +9,9 @@ use blitz_script_ekojit::{EkojitDocument, NativePageDefect, PageSource, TypedNat
 use blitz_traits::shell::{ColorScheme, Viewport};
 use brotli::Decompressor;
 use izumo::{builder, set_document_factory, set_runtime_trace};
+use std::fs;
 #[cfg(not(test))]
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::sync::Arc;
 #[cfg(not(test))]
@@ -71,13 +72,11 @@ impl ScriptFetcher for EmbeddedScriptFetcher {
 
 // Not `capture`-gated: the windowed path loads a dist too, through
 // `BLITZ_PREVIEW_DIST`, so this serves both.
-#[cfg(not(test))]
 struct CapturedScriptFetcher {
     url: String,
     javascript: String,
 }
 
-#[cfg(not(test))]
 impl ScriptFetcher for CapturedScriptFetcher {
     fn fetch(&self, url: &Url) -> Result<String, FetchError> {
         if url.as_str() == self.url {
@@ -238,14 +237,9 @@ impl izumo::DocumentHost for PreviewDocumentHost {
     }
 }
 
-fn create_document(url: &str) -> Result<PreviewBlitzDocument, String> {
-    trace("document factory entered");
-    let css = decompress_utf8(EMBEDDED_CSS_BROTLI, "CSS")?;
-    trace("CSS Brotli decompression completed");
-    let html = EMBEDDED_SHELL_HTML.replacen(EMBEDDED_CSS_MARKER, &css, 1);
-    let config = DocumentConfig { base_url: Some(url.into()), ..DocumentConfig::default() };
-    let mut document = EkojitDocument::from_html(Arc::from(html), config, NativePageDefect::None).map_err(|error| error.to_string())?;
-    let _ = document.set_initial_script_budget(std::time::Duration::from_secs(60));
+fn initialize_preview_runtime(document: &mut EkojitDocument) -> Result<(), String> {
+    document.set_initial_script_budget(std::time::Duration::from_secs(60))
+        .map_err(|error| format!("could not set preview initial script budget: {error}"))?;
     let prelude = r#"
         globalThis.setInterval = globalThis.setInterval || ((callback, delay, ...args) => {
           const run = () => { callback(...args); timer = setTimeout(run, delay); };
@@ -266,16 +260,27 @@ fn create_document(url: &str) -> Result<PreviewBlitzDocument, String> {
         globalThis.encodeURI = globalThis.encodeURI || (value => String(value));
         globalThis.decodeURI = globalThis.decodeURI || (value => String(value));
     "#;
-    let _ = document.eval_source(Arc::new(PageSource {
+    document.eval_source(Arc::new(PageSource {
         text: Arc::from(prelude),
         url: Arc::from("preview:compatibility"),
-    }));
+    }))
+    .map_err(|error| format!("could not evaluate preview compatibility prelude: {error}"))?;
+    Ok(())
+}
+
+fn create_document(url: &str) -> Result<PreviewBlitzDocument, String> {
+    trace("document factory entered");
+    let css = decompress_utf8(EMBEDDED_CSS_BROTLI, "CSS")?;
+    trace("CSS Brotli decompression completed");
+    let html = EMBEDDED_SHELL_HTML.replacen(EMBEDDED_CSS_MARKER, &css, 1);
+    let config = DocumentConfig { base_url: Some(url.into()), ..DocumentConfig::default() };
+    let mut document = EkojitDocument::from_html(Arc::from(html), config, NativePageDefect::None).map_err(|error| error.to_string())?;
+    initialize_preview_runtime(&mut document)?;
     document.set_script_fetcher(EmbeddedScriptFetcher);
     trace("document parsing completed");
     Ok(PreviewBlitzDocument { document, poll_hooks: Vec::new() })
 }
 
-#[cfg(not(test))]
 fn create_dist_document(dist: &std::path::Path, url: &str) -> Result<PreviewBlitzDocument, String> {
     fn asset_url<'a>(html: &'a str, attribute: &str) -> Result<&'a str, String> {
         let marker = format!("{attribute}=\"");
@@ -349,6 +354,7 @@ fn create_dist_document(dist: &std::path::Path, url: &str) -> Result<PreviewBlit
     };
     let mut document = EkojitDocument::from_html(Arc::from(html), config, NativePageDefect::None)
         .map_err(|error| error.to_string())?;
+    initialize_preview_runtime(&mut document)?;
     document.set_script_fetcher(CapturedScriptFetcher { url: script_url, javascript });
     Ok(PreviewBlitzDocument { document, poll_hooks: Vec::new() })
 }
@@ -781,5 +787,23 @@ mod tests {
                 "visible SVG parsed without any paintable paths"
             );
         }
+    }
+
+    #[test]
+    fn dist_document_initializes_preview_runtime_budget_and_shims_before_scripts() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/preview-runtime");
+
+        let base = "https://preview.example.test/app/";
+        let mut document = create_dist_document(&root, base).unwrap();
+        assert_eq!(document.document.initial_script_budget(), std::time::Duration::from_secs(60));
+        assert_eq!(document.document.inner().url().as_str(), base);
+        assert_eq!(
+            document.external_script_urls().first().map(Url::as_str),
+            Some("https://preview.example.test/app/assets/app.js")
+        );
+
+        document.execute_scripts();
+        assert_eq!(document.eval_json("globalThis.__previewCompatAtActivation"), Ok(serde_json::Value::Bool(true)));
     }
 }
