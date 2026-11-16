@@ -450,12 +450,23 @@ fn create_blitz_document(url: &str) -> Result<izumo::ApplicationDocument, String
         config,
         blitz_script_ekojit::NativePageDefect::None,
     ).map_err(|error| error.to_string())?;
-    let _ = document.set_initial_script_budget(std::time::Duration::from_secs(60));
+    document
+        .set_initial_script_budget(std::time::Duration::from_secs(60))
+        .map_err(|error| format!("could not set initial script budget: {error}"))?;
     let prelude = r#"
-        globalThis.setInterval = globalThis.setInterval || ((callback, delay, ...args) => {
-          const run = () => { callback(...args); timer = setTimeout(run, delay); };
-          let timer = setTimeout(run, delay); return timer;
-        });
+        if (!globalThis.setInterval) {
+          const intervals = new Map(); let nextInterval = 1;
+          globalThis.setInterval = (callback, delay, ...args) => {
+            const id = nextInterval++;
+            const run = () => { intervals.set(id, setTimeout(run, delay)); callback(...args); };
+            intervals.set(id, setTimeout(run, delay));
+            return id;
+          };
+          globalThis.clearInterval = id => {
+            const timer = intervals.get(id);
+            if (timer !== undefined) { intervals.delete(id); clearTimeout(timer); }
+          };
+        }
         globalThis.clearInterval = globalThis.clearInterval || globalThis.clearTimeout;
         globalThis.requestIdleCallback = globalThis.requestIdleCallback || (callback => setTimeout(() => callback({didTimeout:false,timeRemaining:()=>0}), 1));
         globalThis.cancelIdleCallback = globalThis.cancelIdleCallback || globalThis.clearTimeout;
@@ -466,15 +477,17 @@ fn create_blitz_document(url: &str) -> Result<izumo::ApplicationDocument, String
         globalThis.CSS = globalThis.CSS || {}; globalThis.CSS.supports = globalThis.CSS.supports || (() => false);
         globalThis.btoa = globalThis.btoa || (value => globalThis.Buffer ? Buffer.from(value, 'binary').toString('base64') : '');
         globalThis.atob = globalThis.atob || (value => globalThis.Buffer ? Buffer.from(value, 'base64').toString('binary') : '');
-        globalThis.encodeURIComponent = globalThis.encodeURIComponent || encodeURI;
-        globalThis.decodeURIComponent = globalThis.decodeURIComponent || decodeURI;
         globalThis.encodeURI = globalThis.encodeURI || (value => String(value));
         globalThis.decodeURI = globalThis.decodeURI || (value => String(value));
+        globalThis.encodeURIComponent = globalThis.encodeURIComponent || encodeURI;
+        globalThis.decodeURIComponent = globalThis.decodeURIComponent || decodeURI;
     "#;
-    let _ = document.eval_source(Arc::new(blitz_script_ekojit::PageSource {
-        text: Arc::from(prelude),
-        url: Arc::from("agencyzero:compatibility"),
-    }));
+    document
+        .eval_source(Arc::new(blitz_script_ekojit::PageSource {
+            text: Arc::from(prelude),
+            url: Arc::from("agencyzero:compatibility"),
+        }))
+        .map_err(|error| format!("could not evaluate compatibility prelude: {error}"))?;
     document.set_script_fetcher(EmbeddedBlitzScriptFetcher);
     Ok(izumo::ApplicationDocument::new(
         Box::new(AgencyBlitzDocument { document, poll_hooks: Vec::new() }),
