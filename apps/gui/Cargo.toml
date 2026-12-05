@@ -68,7 +68,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # Carries the store forward when a column changes; see crates/wt-migrate.
 wt-migrate = { path = "../../crates/wt-migrate" }
-agent-abstraction = "^0.5"
+agent-abstraction = "^0.6.1"
 agency-proxy-client.workspace = true
 agency-proxy-protocol.workspace = true
 agent-experimental = { version = "^0.1", default-features = false, optional = true }
@@ -92,7 +92,7 @@ derive_more = { version = "2.0.1", features = ["from", "error", "display", "debu
 futures = "0.3"
 # `reactor` for the one `Reactor` the app owns and hands to agent-abstraction,
 # which registers the provider CLIs it spawns on it.
-nagoya = { version = "^0.1", features = ["reactor"] }
+nagoya = { version = "^0.1", features = ["reactor", "std"] }
 backon = { version = "1.6.0", default-features = false }
 libc = "0.2"
 dirs = "6"
@@ -104,7 +104,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 # this crate calls instead of borrowing transitive features.
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 # Default features are off; see `webview-runtime` for why.
-tauri = { version = "2", default-features = false, features = ["macos-private-api", "compression"] }
+tauri = { version = "^2.13", default-features = false, features = ["macos-private-api", "compression"] }
 # `macos-private-api` must match the `tauri` dependency above. Tauri's
 # `WindowBuilder` trait declares `transparent` behind that feature, and the
 # runtime gates its implementation behind the same one, so enabling it on only
@@ -112,8 +112,8 @@ tauri = { version = "2", default-features = false, features = ["macos-private-ap
 # 0.1.0 the runtime's own feature forwards to `tauri` and `tauri-runtime`, so
 # naming it here agrees with that rather than being the only thing holding the
 # two sides together.
-izumo = { version = "^0.6.5", optional = true, features = ["macos-private-api"] }
-blitz-control-protocol = { version = "^0.7.2", optional = true }
+izumo = { version = "^0.7.1", optional = true, features = ["macos-private-api", "tauri-compat"] }
+blitz-control-protocol = { version = "^0.8.0", default-features = false, features = ["engine"], optional = true }
 #
 # The engine by version, not by branch. Same move `chuzz` made, for the same
 # reasons its manifest records.
@@ -132,10 +132,10 @@ blitz-control-protocol = { version = "^0.7.2", optional = true }
 # that reads as `expected ScriptDocument, found ScriptDocument` with both types
 # naming one file. Local renderer work uses `.cargo/local-renderer.toml` through
 # `scripts/local-renderer.sh`, so the default exercises the published graph.
-blitz-dom = { package = "ps-blitz-dom", version = "^0.6.5", features = ["system-fonts", "parallel-construct"], optional = true }
-blitz-script = { package = "ps-blitz-script", version = "^0.6.5", features = ["system-fonts"], optional = true }
-blitz-script-ekojit = { package = "ps-blitz-script-ekojit", version = "^0.1.0", path = "../../../ekojit/crates/blitz-script-ekojit", optional = true }
-blitz-traits = { package = "ps-blitz-traits", version = "^0.6.5", optional = true }
+blitz-dom = { package = "ps-blitz-dom", version = "^0.7.0", features = ["system-fonts", "parallel-construct"], optional = true }
+blitz-script = { package = "ps-blitz-script", version = "^0.7.0", features = ["system-fonts"], optional = true }
+blitz-script-ekojit = { package = "ps-blitz-script-ekojit", version = "^0.1.2", registry = "vip", optional = true }
+blitz-traits = { package = "ps-blitz-traits", version = "^0.7.0", optional = true }
 brotli = { version = "8.0.4", default-features = false, features = ["std"], optional = true }
 url = { version = "2.5.8", optional = true }
 tauri-plugin-updater = "2"

@@ -11666,6 +11666,7 @@ async fn append_review_message(
 ///
 /// This mirrors the established provider policy while keeping every process,
 /// session, and connection detail on the daemon side of the IPC boundary.
+#[allow(clippy::too_many_arguments)]
 fn build_proxy_request(
     agent: Agent,
     prompt: String,
@@ -11673,6 +11674,7 @@ fn build_proxy_request(
     model: &str,
     effort: Option<&str>,
     extra_thinking: Option<bool>,
+    forward_proxy_vars: bool,
     scope: &InvocationScope,
 ) -> agency_proxy_protocol::RunRequest {
     let asks = should_route_approvals(permission, agent) && agent.caps().approvals;
@@ -11684,6 +11686,13 @@ fn build_proxy_request(
     let mut environment = std::collections::BTreeMap::new();
     if agent == Agent::Claude {
         environment.insert("ENABLE_PROMPT_CACHING_1H".into(), "1".into());
+    }
+    if forward_proxy_vars {
+        for name in agent_abstraction::NETWORK_ENV {
+            if let Ok(value) = std::env::var(name) {
+                environment.insert((*name).into(), value);
+            }
+        }
     }
     let mut unchecked_args = Vec::new();
     if human_reviews && agent == Agent::Codex {
@@ -11937,6 +11946,7 @@ async fn drive_run(
         &model,
         effort.as_deref(),
         extra_thinking,
+        settings.forward_proxy_vars,
         &scope,
     );
     // Grok operating rules share the app system instructions and project notes
@@ -15987,6 +15997,7 @@ mod tests {
             "gpt-5.6-sol",
             Some("high"),
             None,
+            false,
             &scope,
         );
         for root in ["/managed/project", "/repo-a", "/repo-b", &memory] {
@@ -16062,6 +16073,7 @@ mod tests {
             "gpt-5.6-sol",
             None,
             None,
+            false,
             &after,
         );
         assert_eq!(
@@ -16108,6 +16120,7 @@ mod tests {
             "sonnet",
             None,
             None,
+            false,
             &scope,
         );
         assert_eq!(request.workspace_roots, ["/repo-a", "/repo-b"]);
@@ -16420,6 +16433,7 @@ mod tests {
                 "gpt-5.6-sol",
                 None,
                 None,
+                false,
                 &scope,
             )
         };
@@ -16455,6 +16469,7 @@ mod tests {
             "claude-opus-5",
             None,
             None,
+            false,
             &scope,
         );
         assert!(

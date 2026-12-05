@@ -98,7 +98,7 @@ const RETRY_BASE_MS: u64 = 50;
 /// # Errors
 /// Only when the platform reports no home directory at all, which means there
 /// is no default and no pointer file location to check.
-pub fn data_location() -> eyre::Result<location::DataLocation> {
+pub fn data_location() -> worktable::eyre::Result<location::DataLocation> {
     data_location_for(IDENTIFIER_STABLE)
 }
 
@@ -117,12 +117,12 @@ pub const IDENTIFIER_EXPERIMENTAL: &str = "com.pathscale.agencyzero.experimental
 ///
 /// # Errors
 /// Only when the platform reports no home directory at all.
-pub fn data_location_for(identifier: &str) -> eyre::Result<location::DataLocation> {
+pub fn data_location_for(identifier: &str) -> worktable::eyre::Result<location::DataLocation> {
     let config_dir = dirs::config_dir()
-        .ok_or_else(|| eyre::eyre!("no config directory on this platform"))?
+        .ok_or_else(|| worktable::eyre::eyre!("no config directory on this platform"))?
         .join(identifier);
     let data_dir = dirs::data_dir()
-        .ok_or_else(|| eyre::eyre!("no data directory on this platform"))?
+        .ok_or_else(|| worktable::eyre::eyre!("no data directory on this platform"))?
         .join(identifier);
     Ok(location::resolve(&config_dir, &data_dir))
 }
@@ -140,7 +140,7 @@ macro_rules! open_read_only {
         ///
         /// # Errors
         /// The last parse error, when every attempt failed.
-        pub async fn $name(dir: &Path) -> eyre::Result<$Table> {
+        pub async fn $name(dir: &Path) -> worktable::eyre::Result<$Table> {
             let dir = dir.to_string_lossy().to_string();
             let mut last_error = None;
             for attempt in 0..OPEN_ATTEMPTS {
@@ -311,7 +311,7 @@ impl From<ApprovalRuleRow> for RuleOut {
 pub fn list_rules(
     table: &ApprovalRuleWorkTable,
     project: Option<&str>,
-) -> eyre::Result<Vec<RuleOut>> {
+) -> worktable::eyre::Result<Vec<RuleOut>> {
     let mut rows = table.select_all().execute()?;
     if let Some(project) = project {
         rows.retain(|row| row.project_id == project);
@@ -392,7 +392,7 @@ pub fn usage_summary(
     cache: &UsageCacheWorkTable,
     ledger: &UsageLedgerWorkTable,
     project: Option<&str>,
-) -> eyre::Result<UsageOut> {
+) -> worktable::eyre::Result<UsageOut> {
     let mut rows = cache.select_all().execute()?;
     if let Some(project) = project {
         rows.retain(|row| row.project_id == project);
@@ -521,7 +521,7 @@ fn decode_embedded_json(raw: &str) -> serde_json::Value {
 ///
 /// # Errors
 /// Propagates WorkTable's own error when the scan fails.
-pub fn list_projects(table: &ProjectWorkTable) -> eyre::Result<Vec<ProjectOut>> {
+pub fn list_projects(table: &ProjectWorkTable) -> worktable::eyre::Result<Vec<ProjectOut>> {
     let mut rows = table.select_all().execute()?;
     rows.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
     Ok(rows.into_iter().map(ProjectOut::from).collect())
@@ -539,7 +539,7 @@ pub fn list_projects(table: &ProjectWorkTable) -> eyre::Result<Vec<ProjectOut>> 
 pub fn list_items(
     table: &ProjectItemWorkTable,
     project: Option<&str>,
-) -> eyre::Result<Vec<ItemOut>> {
+) -> worktable::eyre::Result<Vec<ItemOut>> {
     let mut rows = table.select_all().execute()?;
     if let Some(project) = project {
         rows.retain(|row| row.project_id == project);
@@ -560,7 +560,7 @@ pub fn list_items_with_descriptions(
     items: &ProjectItemWorkTable,
     kv: &KvWorkTable,
     project: Option<&str>,
-) -> eyre::Result<Vec<ItemOut>> {
+) -> worktable::eyre::Result<Vec<ItemOut>> {
     const ITEM_CONTEXT_PREFIX: &str = "item-context:";
     let descriptions: std::collections::HashMap<String, String> = kv
         .select_all()
@@ -625,7 +625,7 @@ fn provider_session_key(key: &str) -> Option<(&str, &str)> {
 ///
 /// # Errors
 /// Returns WorkTable's read error when the key/value scan fails.
-pub fn list_sessions(kv: &KvWorkTable, project: Option<&str>) -> eyre::Result<Vec<SessionOut>> {
+pub fn list_sessions(kv: &KvWorkTable, project: Option<&str>) -> worktable::eyre::Result<Vec<SessionOut>> {
     let mut rows: Vec<SessionOut> = kv
         .select_all()
         .execute()?
@@ -665,7 +665,7 @@ pub fn session_recovery_report(
     current: &[SessionOut],
     snapshots: &[(String, Vec<SessionOut>)],
     project: Option<&str>,
-) -> eyre::Result<Vec<SessionRecoveryOut>> {
+) -> worktable::eyre::Result<Vec<SessionRecoveryOut>> {
     use std::collections::{BTreeMap, HashMap};
 
     let names: HashMap<String, String> = projects
@@ -777,7 +777,7 @@ pub fn list_messages(
     table: &MessageWorkTable,
     project: Option<&str>,
     bodies: bool,
-) -> eyre::Result<Vec<MessageOut>> {
+) -> worktable::eyre::Result<Vec<MessageOut>> {
     let mut rows = table.select_all().execute()?;
     if let Some(project) = project {
         rows.retain(|row| row.project_id == project);
@@ -797,7 +797,7 @@ pub fn list_messages(
 ///
 /// # Errors
 /// Propagates WorkTable's own error when the scan fails.
-pub fn search_items(table: &ProjectItemWorkTable, query: &str) -> eyre::Result<Vec<ItemOut>> {
+pub fn search_items(table: &ProjectItemWorkTable, query: &str) -> worktable::eyre::Result<Vec<ItemOut>> {
     let needle = query.to_lowercase();
     let mut rows = table.select_all().execute()?;
     rows.retain(|row| row.title.to_lowercase().contains(&needle));

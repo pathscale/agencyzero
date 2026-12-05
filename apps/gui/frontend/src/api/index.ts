@@ -69,6 +69,7 @@ const COMMAND_FOR: Record<CommandMethod, string> = {
   getSettings: "get_settings",
   createStoreSnapshot: "create_store_snapshot",
   setSettings: "set_settings",
+  setOwnerSettings: "set_owner_settings",
   setWindowChrome: "set_window_chrome",
   getStudySummary: "get_study_summary",
   exportStudyEvents: "export_study_events",

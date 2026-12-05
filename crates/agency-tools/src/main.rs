@@ -201,7 +201,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: Command) -> eyre::Result<()> {
+fn run(command: Command) -> worktable::eyre::Result<()> {
     // `AZ_DATA_DIR` still wins, as it does for the GUI. Without it, an
     // experimental window's store is only reachable through its own bundle
     // identifier: a different identifier means a different config directory,
@@ -298,7 +298,8 @@ fn run(command: Command) -> eyre::Result<()> {
 
                 let table = agency_tools::open_study_events(&dir).await?;
                 let rows = table.select_all().execute()?;
-                let report = ps_usage::build(&rows, &start, &end)?;
+                let report = ps_usage::build(&rows, &start, &end)
+                    .map_err(|error| worktable::eyre::eyre!("{error}"))?;
                 let report = if blinded {
                     ps_usage::blind(&report)
                 } else {
@@ -312,7 +313,7 @@ fn run(command: Command) -> eyre::Result<()> {
     })
 }
 
-fn print_lines<T: serde::Serialize>(rows: &[T]) -> eyre::Result<()> {
+fn print_lines<T: serde::Serialize>(rows: &[T]) -> worktable::eyre::Result<()> {
     for row in rows {
         println!("{}", serde_json::to_string(row)?);
     }

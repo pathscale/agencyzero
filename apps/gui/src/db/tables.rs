@@ -158,10 +158,10 @@ impl Tables {
     /// Failing here is deliberate: running with no persistence would let every
     /// write appear to succeed and vanish on the next launch, which is a worse
     /// failure than refusing to start.
-    pub async fn open(dir: &Path) -> eyre::Result<Tables> {
+    pub async fn open(dir: &Path) -> worktable::eyre::Result<Tables> {
         let open_file_limit = raise_open_file_limit()?;
         if open_file_limit < 356 {
-            return Err(eyre::eyre!(
+            return Err(worktable::eyre::eyre!(
                 "open-file limit {open_file_limit} leaves fewer than 100 descriptors above the 256-descriptor failure boundary"
             ));
         }
@@ -169,7 +169,7 @@ impl Tables {
             .clone()
             .acquire_owned()
             .await
-            .map_err(|_| eyre::eyre!("the full-store descriptor gate closed"))?;
+            .map_err(|_| worktable::eyre::eyre!("the full-store descriptor gate closed"))?;
         std::fs::create_dir_all(dir)?;
         let data_dir = dir.to_path_buf();
         let dir = dir.to_string_lossy().to_string();
@@ -298,7 +298,7 @@ impl Tables {
     /// then erase the evidence that they had ever disagreed. An unreadable
     /// store is the case with the most to lose, and it was the case with no
     /// error path at all.
-    pub async fn peek_fingerprint(dir: &std::path::Path) -> eyre::Result<Option<String>> {
+    pub async fn peek_fingerprint(dir: &std::path::Path) -> worktable::eyre::Result<Option<String>> {
         let config = DiskConfig::new_with_table_name(
             dir.to_string_lossy().into_owned(),
             KvWorkTable::name_snake_case(),

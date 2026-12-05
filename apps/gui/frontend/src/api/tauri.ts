@@ -96,6 +96,7 @@ export function createCommandApi(call: CommandCaller, on: EventListener): Agency
     getSettings: () => call("get_settings"),
     createStoreSnapshot: () => call("create_store_snapshot"),
     setSettings: (patch) => call("set_settings", { patch }),
+    setOwnerSettings: (patch) => call("set_owner_settings", { patch }),
     setWindowChrome: (chrome) => call("set_window_chrome", chrome),
     getStudySummary: () => call("get_study_summary"),
     exportStudyEvents: () => call("export_study_events"),

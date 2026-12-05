@@ -618,7 +618,7 @@ pub struct Report {
 ///
 /// # Errors
 /// When either store cannot be opened at all.
-pub async fn salvage_items(source: &Path, target: &Path) -> eyre::Result<(usize, usize, usize)> {
+pub async fn salvage_items(source: &Path, target: &Path) -> worktable::eyre::Result<(usize, usize, usize)> {
     let open_v2 = |dir: &Path| {
         let config = worktable::prelude::DiskConfig::new_with_table_name(
             dir.to_string_lossy().into_owned(),
@@ -680,7 +680,7 @@ pub async fn salvage_items(source: &Path, target: &Path) -> eyre::Result<(usize,
             target_table
                 .delete(row.id)
                 .await
-                .map_err(|error| eyre::eyre!("{error}"))?;
+                .map_err(|error| worktable::eyre::eyre!("{error}"))?;
         }
     }
 
@@ -694,13 +694,13 @@ pub async fn salvage_items(source: &Path, target: &Path) -> eyre::Result<(usize,
         target_table
             .insert(row)
             .await
-            .map_err(|error| eyre::eyre!("{error}"))?;
+            .map_err(|error| worktable::eyre::eyre!("{error}"))?;
         salvaged += 1;
     }
     target_table
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("project_item persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("project_item persistence failed: {error}"))?;
     Ok((salvaged, skipped, unreadable))
 }
 
@@ -717,7 +717,7 @@ fn looks_like_an_item(row: &ProjectItemRow) -> bool {
 }
 
 /// Delete migrated item rows that cannot be item rows. Returns how many.
-async fn scrub_items(target: &Path) -> eyre::Result<usize> {
+async fn scrub_items(target: &Path) -> worktable::eyre::Result<usize> {
     let config = worktable::prelude::DiskConfig::new_with_table_name(
         target.to_string_lossy().into_owned(),
         ProjectItemWorkTable::name_snake_case(),
@@ -737,12 +737,12 @@ async fn scrub_items(target: &Path) -> eyre::Result<usize> {
         table
             .delete(id)
             .await
-            .map_err(|error| eyre::eyre!("{error}"))?;
+            .map_err(|error| worktable::eyre::eyre!("{error}"))?;
     }
     table
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("project_item persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("project_item persistence failed: {error}"))?;
     Ok(count)
 }
 
@@ -800,14 +800,14 @@ fn digest_archives(rows: &mut [Vec<u8>]) -> [u8; 32] {
     digest.finalize().into()
 }
 
-fn read_v2_export(directory: &Path, table: &str) -> eyre::Result<ExportedRows> {
+fn read_v2_export(directory: &Path, table: &str) -> worktable::eyre::Result<ExportedRows> {
     use std::io::Read as _;
 
     let path = directory.join(format!("{table}.rows"));
     let mut input = std::io::BufReader::new(std::fs::File::open(&path)?);
     let mut magic = [0; V2_EXPORT_MAGIC.len()];
     input.read_exact(&mut magic)?;
-    eyre::ensure!(
+    worktable::eyre::ensure!(
         &magic == V2_EXPORT_MAGIC,
         "{} is not an AgencyZero v2 row export",
         path.display()
@@ -823,7 +823,7 @@ fn read_v2_export(directory: &Path, table: &str) -> eyre::Result<ExportedRows> {
     for ordinal in 0..count {
         input.read_exact(&mut number)?;
         let len = usize::try_from(u64::from_le_bytes(number))?;
-        eyre::ensure!(
+        worktable::eyre::ensure!(
             len <= MAX_EXPORTED_ROW_BYTES,
             "{table} row {ordinal} claims {len} bytes"
         );
@@ -832,13 +832,13 @@ fn read_v2_export(directory: &Path, table: &str) -> eyre::Result<ExportedRows> {
         rows.push(row);
     }
     let mut trailing = [0];
-    eyre::ensure!(
+    worktable::eyre::ensure!(
         input.read(&mut trailing)? == 0,
         "{} has trailing bytes",
         path.display()
     );
     let calculated = digest_archives(&mut rows);
-    eyre::ensure!(
+    worktable::eyre::ensure!(
         calculated == source_digest,
         "{table} export digest does not match its rows"
     );
@@ -861,8 +861,8 @@ fn read_v2_export(directory: &Path, table: &str) -> eyre::Result<ExportedRows> {
 /// schema, an insert fails, or cold verification differs. `target` is staging
 /// data and may be deleted by the caller; this function never touches the v2
 /// source store.
-pub async fn import_v2_export(export: &Path, target: &Path) -> eyre::Result<Vec<V2TableImport>> {
-    eyre::ensure!(
+pub async fn import_v2_export(export: &Path, target: &Path) -> worktable::eyre::Result<Vec<V2TableImport>> {
+    worktable::eyre::ensure!(
         !target.exists(),
         "target {} already exists",
         target.display()
@@ -881,12 +881,12 @@ pub async fn import_v2_export(export: &Path, target: &Path) -> eyre::Result<Vec<
                 let row =
                     rkyv::from_bytes::<app_schema::$module::$Row, rkyv::rancor::Error>(archive)
                         .map_err(|error| {
-                            eyre::eyre!("v2 {table} row {ordinal} would not decode: {error}")
+                            worktable::eyre::eyre!("v2 {table} row {ordinal} would not decode: {error}")
                         })?;
                 canonical.push(
                     rkyv::to_bytes::<rkyv::rancor::Error>(&row)
                         .map_err(|error| {
-                            eyre::eyre!("v3 {table} row {ordinal} would not archive: {error}")
+                            worktable::eyre::eyre!("v3 {table} row {ordinal} would not archive: {error}")
                         })?
                         .to_vec(),
                 );
@@ -904,16 +904,16 @@ pub async fn import_v2_export(export: &Path, target: &Path) -> eyre::Result<Vec<
                 fresh
                     .insert(row)
                     .await
-                    .map_err(|error| eyre::eyre!("v3 {table} insert failed: {error}"))?;
+                    .map_err(|error| worktable::eyre::eyre!("v3 {table} insert failed: {error}"))?;
             }
             fresh
                 .wait_for_ops()
                 .await
-                .map_err(|error| eyre::eyre!("v3 {table} persistence failed: {error}"))?;
+                .map_err(|error| worktable::eyre::eyre!("v3 {table} persistence failed: {error}"))?;
             fresh
                 .close()
                 .await
-                .map_err(|error| eyre::eyre!("v3 {table} close failed: {error}"))?;
+                .map_err(|error| worktable::eyre::eyre!("v3 {table} close failed: {error}"))?;
 
             let config = DiskConfig::new_with_table_name(
                 target.to_string_lossy().into_owned(),
@@ -927,7 +927,7 @@ pub async fn import_v2_export(export: &Path, target: &Path) -> eyre::Result<Vec<
                 verified_archives.push(
                     rkyv::to_bytes::<rkyv::rancor::Error>(&row)
                         .map_err(|error| {
-                            eyre::eyre!("verified v3 {table} row would not archive: {error}")
+                            worktable::eyre::eyre!("verified v3 {table} row would not archive: {error}")
                         })?
                         .to_vec(),
                 );
@@ -937,13 +937,13 @@ pub async fn import_v2_export(export: &Path, target: &Path) -> eyre::Result<Vec<
             verified
                 .close()
                 .await
-                .map_err(|error| eyre::eyre!("verified v3 {table} close failed: {error}"))?;
-            eyre::ensure!(
+                .map_err(|error| worktable::eyre::eyre!("verified v3 {table} close failed: {error}"))?;
+            worktable::eyre::ensure!(
                 count == exported.rows.len(),
                 "v3 {table} cold open found {count} of {} rows",
                 exported.rows.len()
             );
-            eyre::ensure!(
+            worktable::eyre::ensure!(
                 verified_digest == expected_digest,
                 "v3 {table} cold-open digest differs from the decoded v2 rows"
             );
@@ -1089,10 +1089,10 @@ pub struct V2MigrationReport {
     pub tables: Vec<V2TableImport>,
 }
 
-fn sync_parent(path: &Path) -> eyre::Result<()> {
+fn sync_parent(path: &Path) -> worktable::eyre::Result<()> {
     let parent = path
         .parent()
-        .ok_or_else(|| eyre::eyre!("{} has no parent directory", path.display()))?;
+        .ok_or_else(|| worktable::eyre::eyre!("{} has no parent directory", path.display()))?;
     std::fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
@@ -1105,7 +1105,7 @@ fn sync_parent(path: &Path) -> eyre::Result<()> {
 /// files before their containing directories, then the stage root before its
 /// parent: after the durable `validated` phase exists, crash recovery is
 /// allowed to promote this tree and delete the v2 source.
-fn sync_store_tree(path: &Path) -> eyre::Result<()> {
+fn sync_store_tree(path: &Path) -> worktable::eyre::Result<()> {
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
@@ -1114,7 +1114,7 @@ fn sync_store_tree(path: &Path) -> eyre::Result<()> {
         } else if file_type.is_file() {
             std::fs::File::open(entry.path())?.sync_all()?;
         } else {
-            eyre::bail!(
+            worktable::eyre::bail!(
                 "staged v3 store contains unsupported filesystem entry {}",
                 entry.path().display()
             );
@@ -1124,7 +1124,7 @@ fn sync_store_tree(path: &Path) -> eyre::Result<()> {
     Ok(())
 }
 
-fn write_migration_phase(path: &Path, phase: &str) -> eyre::Result<()> {
+fn write_migration_phase(path: &Path, phase: &str) -> worktable::eyre::Result<()> {
     let temporary = sibling_with_suffix(path, "next");
     {
         use std::io::Write as _;
@@ -1136,7 +1136,7 @@ fn write_migration_phase(path: &Path, phase: &str) -> eyre::Result<()> {
     sync_parent(path)
 }
 
-fn remove_derived(path: &Path) -> eyre::Result<()> {
+fn remove_derived(path: &Path) -> worktable::eyre::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path)?,
         Ok(_) => std::fs::remove_file(path)?,
@@ -1160,7 +1160,7 @@ fn remove_derived(path: &Path) -> eyre::Result<()> {
 /// happened.
 const PROMOTED_MARKER: &str = ".agencyzero-v3-promoted";
 
-fn write_promotion_marker(tree: &Path) -> eyre::Result<()> {
+fn write_promotion_marker(tree: &Path) -> worktable::eyre::Result<()> {
     let path = tree.join(PROMOTED_MARKER);
     {
         use std::io::Write as _;
@@ -1176,7 +1176,7 @@ fn is_promoted(tree: &Path) -> bool {
     tree.join(PROMOTED_MARKER).is_file()
 }
 
-fn finish_page_format_promotion(store: &Path, paths: &PageMigrationPaths) -> eyre::Result<()> {
+fn finish_page_format_promotion(store: &Path, paths: &PageMigrationPaths) -> worktable::eyre::Result<()> {
     // The stage rename may have reached disk before the final phase marker.
     // In that state the live v3 directory and retained v2 backup are already
     // exactly where they belong; only the durable state needs catching up.
@@ -1190,7 +1190,7 @@ fn finish_page_format_promotion(store: &Path, paths: &PageMigrationPaths) -> eyr
         // states differ by which tree is live, and without the sentinel there
         // is nothing on disk that says. The alternative is a coin flip whose
         // losing side deletes the owner's only copy.
-        eyre::ensure!(
+        worktable::eyre::ensure!(
             is_promoted(store),
             "refusing to discard the preserved v2 backup: {} is not the promoted v3 store, \
              so this is an interrupted rollback rather than a completed promotion. \
@@ -1207,7 +1207,7 @@ fn finish_page_format_promotion(store: &Path, paths: &PageMigrationPaths) -> eyr
         return Ok(());
     }
     if store.is_dir() {
-        eyre::ensure!(
+        worktable::eyre::ensure!(
             !paths.backup.exists(),
             "refusing to overwrite existing v2 backup {}",
             paths.backup.display()
@@ -1215,7 +1215,7 @@ fn finish_page_format_promotion(store: &Path, paths: &PageMigrationPaths) -> eyr
         std::fs::rename(store, &paths.backup)?;
         sync_parent(store)?;
     } else {
-        eyre::ensure!(
+        worktable::eyre::ensure!(
             paths.backup.is_dir(),
             "migration source and preserved backup are both absent"
         );
@@ -1236,18 +1236,18 @@ fn finish_page_format_promotion(store: &Path, paths: &PageMigrationPaths) -> eyr
                 // whether it was. Both outcomes are now spelled out, because
                 // they need different things from whoever reads the error.
                 let restored = std::fs::rename(&paths.backup, store)
-                    .map_err(eyre::Report::from)
+                    .map_err(worktable::eyre::Report::from)
                     .and_then(|()| sync_parent(store))
                     // Back to `validated`: the source is no longer preserved
                     // elsewhere, and leaving the marker claiming it is would
                     // send the next boot to finish a promotion that was undone.
                     .and_then(|()| write_migration_phase(&paths.state, "validated"));
                 return Err(match restored {
-                    Ok(()) => eyre::eyre!(
+                    Ok(()) => worktable::eyre::eyre!(
                         "could not promote staged v3 store: {error}. The original v2 store \
                          was restored and is live again."
                     ),
-                    Err(rollback) => eyre::eyre!(
+                    Err(rollback) => worktable::eyre::eyre!(
                         "could not promote staged v3 store: {error}. Restoring the original \
                          also failed: {rollback}. The v2 store is intact at {}, and must be \
                          moved back to {} by hand.",
@@ -1256,11 +1256,11 @@ fn finish_page_format_promotion(store: &Path, paths: &PageMigrationPaths) -> eyr
                     ),
                 });
             }
-            return Err(eyre::eyre!("could not promote staged v3 store: {error}"));
+            return Err(worktable::eyre::eyre!("could not promote staged v3 store: {error}"));
         }
         sync_parent(store)?;
     } else {
-        eyre::ensure!(
+        worktable::eyre::ensure!(
             store.is_dir() && paths.backup.is_dir(),
             "migration has neither a staged nor promoted v3 store"
         );
@@ -1280,7 +1280,7 @@ fn finish_page_format_promotion(store: &Path, paths: &PageMigrationPaths) -> eyr
 ///
 /// # Errors
 /// Durable state and filesystem contents disagree, or a rename/sync fails.
-pub fn resume_page_format_migration(store: &Path) -> eyre::Result<bool> {
+pub fn resume_page_format_migration(store: &Path) -> worktable::eyre::Result<bool> {
     let paths = PageMigrationPaths::for_store(store);
     let phase = match std::fs::read_to_string(&paths.state) {
         Ok(phase) => phase.trim().to_string(),
@@ -1305,7 +1305,7 @@ pub fn resume_page_format_migration(store: &Path) -> eyre::Result<bool> {
     };
     match phase.as_str() {
         "exporting" => {
-            eyre::ensure!(
+            worktable::eyre::ensure!(
                 store.is_dir() && !paths.backup.exists(),
                 "interrupted export no longer has its sole v2 source"
             );
@@ -1320,7 +1320,7 @@ pub fn resume_page_format_migration(store: &Path) -> eyre::Result<bool> {
             Ok(true)
         }
         "complete" => {
-            eyre::ensure!(
+            worktable::eyre::ensure!(
                 store.is_dir() && !paths.stage.exists(),
                 "completed migration state does not match the live v3 store"
             );
@@ -1338,7 +1338,7 @@ pub fn resume_page_format_migration(store: &Path) -> eyre::Result<bool> {
             sync_parent(store)?;
             Ok(true)
         }
-        other => Err(eyre::eyre!("unknown v3 migration phase {other:?}")),
+        other => Err(worktable::eyre::eyre!("unknown v3 migration phase {other:?}")),
     }
 }
 
@@ -1353,11 +1353,11 @@ pub fn resume_page_format_migration(store: &Path) -> eyre::Result<bool> {
 /// # Errors
 /// The reader is missing/fails, import or cold validation fails, durable state
 /// cannot be synced, or promotion cannot be completed or rolled back.
-pub fn migrate_page_format_v2(store: &Path, reader: &Path) -> eyre::Result<V2MigrationReport> {
-    eyre::ensure!(store.is_dir(), "v2 store {} is absent", store.display());
-    eyre::ensure!(reader.is_file(), "v2 reader {} is absent", reader.display());
+pub fn migrate_page_format_v2(store: &Path, reader: &Path) -> worktable::eyre::Result<V2MigrationReport> {
+    worktable::eyre::ensure!(store.is_dir(), "v2 store {} is absent", store.display());
+    worktable::eyre::ensure!(reader.is_file(), "v2 reader {} is absent", reader.display());
     let paths = PageMigrationPaths::for_store(store);
-    eyre::ensure!(
+    worktable::eyre::ensure!(
         !paths.backup.exists(),
         "refusing to overwrite existing v2 backup {}",
         paths.backup.display()
@@ -1370,12 +1370,12 @@ pub fn migrate_page_format_v2(store: &Path, reader: &Path) -> eyre::Result<V2Mig
         .arg(store)
         .arg(&paths.export)
         .status()
-        .map_err(|error| eyre::eyre!("could not start v2 reader: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("could not start v2 reader: {error}"))?;
     if !status.success() {
         remove_derived(&paths.stage)?;
         remove_derived(&paths.export)?;
         std::fs::remove_file(&paths.state)?;
-        return Err(eyre::eyre!("v2 reader exited with {status}"));
+        return Err(worktable::eyre::eyre!("v2 reader exited with {status}"));
     }
 
     let tables = match nagoya::block_on(import_v2_export(&paths.export, &paths.stage)) {
@@ -1405,7 +1405,7 @@ pub async fn merge_message_window(
     project_id: &str,
     after_inclusive: &str,
     before_exclusive: &str,
-) -> eyre::Result<MessageMergeReport> {
+) -> worktable::eyre::Result<MessageMergeReport> {
     use app_schema::message::{MessagePersistenceEngine, MessageWorkTable};
 
     let open = |dir: &Path| {
@@ -1446,14 +1446,14 @@ pub async fn merge_message_window(
             target_table
                 .insert(row.clone())
                 .await
-                .map_err(|error| eyre::eyre!("message {}: {error}", row.id))?;
+                .map_err(|error| worktable::eyre::eyre!("message {}: {error}", row.id))?;
             inserted += 1;
         }
     }
     target_table
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("message persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("message persistence failed: {error}"))?;
 
     let verified: BTreeSet<String> = target_table
         .select_all()
@@ -1462,7 +1462,7 @@ pub async fn merge_message_window(
         .map(|row| row.id)
         .collect();
     if let Some(missing) = candidates.iter().find(|row| !verified.contains(&row.id)) {
-        return Err(eyre::eyre!(
+        return Err(worktable::eyre::eyre!(
             "message {} was absent after the merge drained",
             missing.id
         ));
@@ -1470,11 +1470,11 @@ pub async fn merge_message_window(
     source_table
         .close()
         .await
-        .map_err(|error| eyre::eyre!("could not close source message table: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("could not close source message table: {error}"))?;
     target_table
         .close()
         .await
-        .map_err(|error| eyre::eyre!("could not close target message table: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("could not close target message table: {error}"))?;
 
     Ok(MessageMergeReport {
         candidates: candidates.len(),
@@ -1490,7 +1490,7 @@ pub async fn restore_provider_session(
     project_id: &str,
     agent: &str,
     session_id: &str,
-) -> eyre::Result<()> {
+) -> worktable::eyre::Result<()> {
     restore_provider_session_forced(target, project_id, agent, session_id, false).await
 }
 
@@ -1506,16 +1506,16 @@ pub async fn restore_provider_session_forced(
     agent: &str,
     session_id: &str,
     force: bool,
-) -> eyre::Result<()> {
+) -> worktable::eyre::Result<()> {
     use app_schema::kv::{KvPersistenceEngine, KvRow, KvWorkTable};
 
     if session_id.is_empty() {
-        return Err(eyre::eyre!("a session id may not be empty"));
+        return Err(worktable::eyre::eyre!("a session id may not be empty"));
     }
     let key = match agent {
         "claude" => format!("session:{project_id}"),
         "codex" => format!("session:codex:{project_id}"),
-        other => return Err(eyre::eyre!("unsupported provider: {other}")),
+        other => return Err(worktable::eyre::eyre!("unsupported provider: {other}")),
     };
     let config = DiskConfig::new_with_table_name(
         target.to_string_lossy().into_owned(),
@@ -1533,7 +1533,7 @@ pub async fn restore_provider_session_forced(
         && existing.value != session_id
         && !force
     {
-        return Err(eyre::eyre!(
+        return Err(worktable::eyre::eyre!(
             "{agent} already points at another nonempty session: {}",
             existing.value
         ));
@@ -1548,11 +1548,11 @@ pub async fn restore_provider_session_forced(
     table
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("kv persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("kv persistence failed: {error}"))?;
     table
         .close()
         .await
-        .map_err(|error| eyre::eyre!("could not close kv table: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("could not close kv table: {error}"))?;
     Ok(())
 }
 
@@ -1562,7 +1562,7 @@ pub async fn restore_provider_session_forced(
 /// reset, but every reader that asks "what continues next" is told nothing
 /// does. Clearing it is the difference between a session that is present and
 /// one that is merely stored.
-pub async fn clear_fresh_session(target: &Path, project_id: &str, agent: &str) -> eyre::Result<()> {
+pub async fn clear_fresh_session(target: &Path, project_id: &str, agent: &str) -> worktable::eyre::Result<()> {
     use app_schema::kv::{KvPersistenceEngine, KvRow, KvWorkTable};
 
     let key = format!("fresh-session-next:{agent}:{project_id}");
@@ -1598,11 +1598,11 @@ pub async fn clear_fresh_session(target: &Path, project_id: &str, agent: &str) -
     table
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("kv persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("kv persistence failed: {error}"))?;
     table
         .close()
         .await
-        .map_err(|error| eyre::eyre!("could not close kv table: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("could not close kv table: {error}"))?;
     Ok(())
 }
 
@@ -1622,7 +1622,7 @@ pub async fn clear_fresh_session(target: &Path, project_id: &str, agent: &str) -
 /// When any table cannot be opened or any insert fails: a half-rebuilt store
 /// must not pass as a whole one, so the caller deletes the target and
 /// investigates. Run it against a copy or a snapshot, never the live store.
-pub async fn rebuild_store(source: &Path, target: &Path) -> eyre::Result<Vec<(String, usize)>> {
+pub async fn rebuild_store(source: &Path, target: &Path) -> worktable::eyre::Result<Vec<(String, usize)>> {
     macro_rules! carry {
         ($module:ident, $engine:ident, $table:ident) => {{
             let table_name = app_schema::$module::$table::name_snake_case();
@@ -1651,7 +1651,7 @@ pub async fn rebuild_store(source: &Path, target: &Path) -> eyre::Result<Vec<(St
                     let table = open(source, worktable::prelude::LoadMode::Recovery).await?;
                     let rows = table.select_all().execute()?;
                     table.close().await.map_err(|error| {
-                        eyre::eyre!(
+                        worktable::eyre::eyre!(
                             "{} source close failed: {error}",
                             app_schema::$module::$table::name_snake_case()
                         )
@@ -1662,20 +1662,20 @@ pub async fn rebuild_store(source: &Path, target: &Path) -> eyre::Result<Vec<(St
                 let fresh = open(target, worktable::prelude::LoadMode::Strict).await?;
                 for row in rows {
                     fresh.insert(row).await.map_err(|error| {
-                        eyre::eyre!(
+                        worktable::eyre::eyre!(
                             "{}: {error}",
                             app_schema::$module::$table::name_snake_case()
                         )
                     })?;
                 }
                 fresh.wait_for_ops().await.map_err(|error| {
-                    eyre::eyre!(
+                    worktable::eyre::eyre!(
                         "{} persistence failed: {error}",
                         app_schema::$module::$table::name_snake_case()
                     )
                 })?;
                 fresh.close().await.map_err(|error| {
-                    eyre::eyre!(
+                    worktable::eyre::eyre!(
                         "{} target close failed: {error}",
                         app_schema::$module::$table::name_snake_case()
                     )
@@ -1686,12 +1686,12 @@ pub async fn rebuild_store(source: &Path, target: &Path) -> eyre::Result<Vec<(St
                 let verified = open(target, worktable::prelude::LoadMode::Strict).await?;
                 let verified_count = verified.select_all().execute()?.len();
                 verified.close().await.map_err(|error| {
-                    eyre::eyre!(
+                    worktable::eyre::eyre!(
                         "{} verification close failed: {error}",
                         app_schema::$module::$table::name_snake_case()
                     )
                 })?;
-                eyre::ensure!(
+                worktable::eyre::ensure!(
                     verified_count == count,
                     "{} strict verification found {verified_count} of {count} rows",
                     table_name
@@ -1794,7 +1794,7 @@ pub async fn rebuild_store(source: &Path, target: &Path) -> eyre::Result<Vec<(St
 /// When the source cannot be opened or the target insert fails. Run against a
 /// copy of the source: the engine used to scan it is the ordinary read-write
 /// one.
-pub async fn rebuild_task_log(source: &Path, target: &Path) -> eyre::Result<(usize, usize)> {
+pub async fn rebuild_task_log(source: &Path, target: &Path) -> worktable::eyre::Result<(usize, usize)> {
     let open = |dir: &Path| {
         let config = worktable::prelude::DiskConfig::new_with_table_name(
             dir.to_string_lossy().into_owned(),
@@ -1819,7 +1819,7 @@ pub async fn rebuild_task_log(source: &Path, target: &Path) -> eyre::Result<(usi
             target_table
                 .insert(row)
                 .await
-                .map_err(|error| eyre::eyre!("{error}"))?;
+                .map_err(|error| worktable::eyre::eyre!("{error}"))?;
             rebuilt += 1;
         } else {
             dropped += 1;
@@ -1828,7 +1828,7 @@ pub async fn rebuild_task_log(source: &Path, target: &Path) -> eyre::Result<(usi
     target_table
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("task_log persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("task_log persistence failed: {error}"))?;
     Ok((rebuilt, dropped))
 }
 
@@ -1847,7 +1847,7 @@ pub async fn rebuild_task_log(source: &Path, target: &Path) -> eyre::Result<(usi
 pub async fn recover_task_log_index(
     source: &Path,
     target: &Path,
-) -> eyre::Result<TaskLogRecoveryReport> {
+) -> worktable::eyre::Result<TaskLogRecoveryReport> {
     use std::collections::{BTreeMap, BTreeSet};
 
     let scratch = tempfile::tempdir()?;
@@ -1916,16 +1916,16 @@ pub async fn recover_task_log_index(
         fresh
             .insert(row)
             .await
-            .map_err(|error| eyre::eyre!("task_log: {error}"))?;
+            .map_err(|error| worktable::eyre::eyre!("task_log: {error}"))?;
     }
     fresh
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("task_log persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("task_log persistence failed: {error}"))?;
 
     let recovered = fresh.select_all().execute()?.len();
     if recovered != rows.len() {
-        return Err(eyre::eyre!(
+        return Err(worktable::eyre::eyre!(
             "verification counted {recovered} row(s), but recovery read {}",
             rows.len()
         ));
@@ -1933,11 +1933,11 @@ pub async fn recover_task_log_index(
     fresh
         .close()
         .await
-        .map_err(|error| eyre::eyre!("could not close rebuilt task_log: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("could not close rebuilt task_log: {error}"))?;
     damaged
         .close()
         .await
-        .map_err(|error| eyre::eyre!("could not close scratch task_log: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("could not close scratch task_log: {error}"))?;
 
     Ok(TaskLogRecoveryReport {
         rows: recovered,
@@ -1954,7 +1954,7 @@ pub async fn recover_task_log_index(
 pub async fn recover_message_index(
     source: &Path,
     target: &Path,
-) -> eyre::Result<MessageRecoveryReport> {
+) -> worktable::eyre::Result<MessageRecoveryReport> {
     use app_schema::message::{MessagePersistenceEngine, MessageRow, MessageWorkTable};
     use nagoya::io::Read as _;
     use std::collections::HashSet;
@@ -1977,15 +1977,15 @@ pub async fn recover_message_index(
         let mut bytes = vec![0u8; link.length as usize];
         data_file.read_exact(&mut bytes).await?;
         let stored = rkyv::from_bytes::<StoredMessage, rkyv::rancor::Error>(&bytes)
-            .map_err(|error| eyre::eyre!("message {id} failed row validation: {error}"))?;
+            .map_err(|error| worktable::eyre::eyre!("message {id} failed row validation: {error}"))?;
         if stored.is_deleted() || stored.is_ghosted() || stored.is_vacuumed() {
-            return Err(eyre::eyre!(
+            return Err(worktable::eyre::eyre!(
                 "message {id} points to a deleted, ghosted, or vacuumed row"
             ));
         }
         let row = stored.get_inner();
         if row.id != *id {
-            return Err(eyre::eyre!("primary key {id} points to row {}", row.id));
+            return Err(worktable::eyre::eyre!("primary key {id} points to row {}", row.id));
         }
         rows.insert(id.clone(), row);
     }
@@ -2008,16 +2008,16 @@ pub async fn recover_message_index(
         fresh
             .insert(row)
             .await
-            .map_err(|error| eyre::eyre!("message: {error}"))?;
+            .map_err(|error| worktable::eyre::eyre!("message: {error}"))?;
     }
     fresh
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("message persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("message persistence failed: {error}"))?;
 
     let recovered = fresh.select_all().execute()?.len();
     if recovered != rows.len() {
-        return Err(eyre::eyre!(
+        return Err(worktable::eyre::eyre!(
             "verification counted {recovered} row(s), but recovery read {}",
             rows.len()
         ));
@@ -2025,7 +2025,7 @@ pub async fn recover_message_index(
     fresh
         .close()
         .await
-        .map_err(|error| eyre::eyre!("could not close rebuilt message: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("could not close rebuilt message: {error}"))?;
 
     let project_ids: HashSet<&str> = rows.values().map(|row| row.project_id.as_str()).collect();
 
@@ -2044,7 +2044,7 @@ pub async fn recover_message_index(
 pub async fn recover_pull_request_index(
     source: &Path,
     target: &Path,
-) -> eyre::Result<PullRequestRecoveryReport> {
+) -> worktable::eyre::Result<PullRequestRecoveryReport> {
     let report = rebuild_pull_request_index(source, target, false).await?;
     Ok(PullRequestRecoveryReport {
         rows: report.rows,
@@ -2063,7 +2063,7 @@ pub async fn recover_pull_request_index(
 ///
 /// Inserts are by id and skip what is already present, so a re-run after a
 /// partial restore adds only the difference.
-pub async fn restore_items_from_json(target: &Path, json: &str) -> eyre::Result<(usize, usize)> {
+pub async fn restore_items_from_json(target: &Path, json: &str) -> worktable::eyre::Result<(usize, usize)> {
     use app_schema::project_item::{
         ProjectItemPersistenceEngine, ProjectItemRow, ProjectItemWorkTable,
     };
@@ -2133,13 +2133,13 @@ pub async fn restore_items_from_json(target: &Path, json: &str) -> eyre::Result<
         table
             .insert(row)
             .await
-            .map_err(|error| eyre::eyre!("project_item: {error}"))?;
+            .map_err(|error| worktable::eyre::eyre!("project_item: {error}"))?;
         inserted += 1;
     }
     table
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("project_item persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("project_item persistence failed: {error}"))?;
     Ok((inserted, skipped))
 }
 
@@ -2160,7 +2160,7 @@ pub async fn restore_items_from_json(target: &Path, json: &str) -> eyre::Result<
 /// The source is never modified. Surviving rows are validated and written into
 /// a brand-new table, and the skipped keys come back so an operator can see
 /// what was lost before swapping anything into place.
-pub async fn salvage_item_index(source: &Path, target: &Path) -> eyre::Result<ItemSalvageReport> {
+pub async fn salvage_item_index(source: &Path, target: &Path) -> worktable::eyre::Result<ItemSalvageReport> {
     use app_schema::project_item::{
         ProjectItemPersistenceEngine, ProjectItemRow, ProjectItemWorkTable,
     };
@@ -2306,12 +2306,12 @@ pub async fn salvage_item_index(source: &Path, target: &Path) -> eyre::Result<It
         fresh
             .insert(row)
             .await
-            .map_err(|error| eyre::eyre!("project_item: {error}"))?;
+            .map_err(|error| worktable::eyre::eyre!("project_item: {error}"))?;
     }
     fresh
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("project_item persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("project_item persistence failed: {error}"))?;
 
     Ok(ItemSalvageReport {
         rows: recovered,
@@ -2329,7 +2329,7 @@ pub async fn salvage_item_index(source: &Path, target: &Path) -> eyre::Result<It
 pub async fn salvage_pull_request_index(
     source: &Path,
     target: &Path,
-) -> eyre::Result<PullRequestSalvageReport> {
+) -> worktable::eyre::Result<PullRequestSalvageReport> {
     rebuild_pull_request_index(source, target, true).await
 }
 
@@ -2337,7 +2337,7 @@ async fn rebuild_pull_request_index(
     source: &Path,
     target: &Path,
     skip_corrupt: bool,
-) -> eyre::Result<PullRequestSalvageReport> {
+) -> worktable::eyre::Result<PullRequestSalvageReport> {
     use app_schema::pull_request::{
         PullRequestPersistenceEngine, PullRequestRow, PullRequestWorkTable,
     };
@@ -2382,7 +2382,7 @@ async fn rebuild_pull_request_index(
                 continue;
             }
             Err(error) => {
-                return Err(eyre::eyre!(
+                return Err(worktable::eyre::eyre!(
                     "pull request {id} at {link:?} failed row validation: {error}"
                 ));
             }
@@ -2392,7 +2392,7 @@ async fn rebuild_pull_request_index(
                 skipped.push(id.clone());
                 continue;
             }
-            return Err(eyre::eyre!(
+            return Err(worktable::eyre::eyre!(
                 "pull request {id} points to a deleted, ghosted, or vacuumed row"
             ));
         }
@@ -2402,7 +2402,7 @@ async fn rebuild_pull_request_index(
                 skipped.push(id.clone());
                 continue;
             }
-            return Err(eyre::eyre!("primary key {id} points to row {}", row.id));
+            return Err(worktable::eyre::eyre!("primary key {id} points to row {}", row.id));
         }
         rows.insert(id.clone(), row);
     }
@@ -2425,16 +2425,16 @@ async fn rebuild_pull_request_index(
         fresh
             .insert(row)
             .await
-            .map_err(|error| eyre::eyre!("pull_request: {error}"))?;
+            .map_err(|error| worktable::eyre::eyre!("pull_request: {error}"))?;
     }
     fresh
         .wait_for_ops()
         .await
-        .map_err(|error| eyre::eyre!("pull_request persistence failed: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("pull_request persistence failed: {error}"))?;
 
     let recovered = fresh.select_all().execute()?.len();
     if recovered != rows.len() {
-        return Err(eyre::eyre!(
+        return Err(worktable::eyre::eyre!(
             "verification counted {recovered} row(s), but recovery read {}",
             rows.len()
         ));
@@ -2454,7 +2454,7 @@ async fn rebuild_pull_request_index(
             .map(|row| row.id)
             .collect();
         if found != *expected {
-            return Err(eyre::eyre!(
+            return Err(worktable::eyre::eyre!(
                 "rebuilt pr_project_idx returned {} row(s) for {project_id}, expected {}",
                 found.len(),
                 expected.len()
@@ -2464,7 +2464,7 @@ async fn rebuild_pull_request_index(
     fresh
         .close()
         .await
-        .map_err(|error| eyre::eyre!("could not close rebuilt pull_request: {error}"))?;
+        .map_err(|error| worktable::eyre::eyre!("could not close rebuilt pull_request: {error}"))?;
 
     Ok(PullRequestSalvageReport {
         rows: recovered,
@@ -3074,7 +3074,7 @@ pub async fn carry_forward(
     target: &Path,
     stored: &str,
     current: &str,
-) -> eyre::Result<Report> {
+) -> worktable::eyre::Result<Report> {
     nagoya::io::create_dir_all(target).await?;
     let safe = unchanged(stored, current);
     let mut report = Report::default();
@@ -3219,7 +3219,7 @@ pub async fn carry_forward(
 }
 
 /// Copy a directory, contents and all.
-fn copy_dir(from: &Path, to: &Path) -> eyre::Result<()> {
+fn copy_dir(from: &Path, to: &Path) -> worktable::eyre::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;

@@ -782,7 +782,19 @@ export function createWorkspace() {
     }
 
     const taskManagerTicket = patch.taskManager ? ++taskManagerWrite : taskManagerWrite;
-    const request = settingsWriteTail.then(() => client().setSettings(patch));
+    const ownerFields = new Set([
+      "agentProxyBinary",
+      "defaultAgent",
+      "defaultEffort",
+      "defaultPermission",
+      "envPolicy",
+      "forwardProxyVars",
+      "blitzControlEnabled",
+    ]);
+    const ownerPatch = Object.keys(patch).some((key) => ownerFields.has(key));
+    const request = settingsWriteTail.then(() =>
+      ownerPatch ? client().setOwnerSettings(patch) : client().setSettings(patch),
+    );
     settingsWriteTail = request.then(
       () => undefined,
       () => undefined,

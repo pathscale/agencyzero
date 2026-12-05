@@ -148,6 +148,13 @@ use crate::db::location::{self, DataLocation};
 use crate::db::tables::Tables;
 use crate::settings::GlobalSettings;
 
+#[cfg(all(feature = "blitz-inspector", unix))]
+#[path = "../../blitz_diagnostics.rs"]
+mod blitz_diagnostics;
+
+#[cfg(all(feature = "blitz-inspector", unix))]
+blitz_diagnostics::impl_debug_document!(AgencyBlitzDocument);
+
 #[cfg(feature = "blitz-runtime")]
 include!(concat!(env!("OUT_DIR"), "/blitz_embedded.rs"));
 
@@ -184,6 +191,7 @@ fn decompress_blitz_asset(
 struct AgencyBlitzDocument {
     document: blitz_script_ekojit::EkojitDocument,
     poll_hooks: Vec<izumo::DocumentPollHook>,
+    window_waker: Option<std::task::Waker>,
 }
 
 #[cfg(feature = "blitz-runtime")]
@@ -215,6 +223,9 @@ impl blitz_dom::Document for AgencyBlitzDocument {
     }
 
     fn poll(&mut self, context: Option<std::task::Context<'_>>) -> bool {
+        if let Some(context) = &context {
+            self.window_waker = Some(context.waker().clone());
+        }
         let mut work = blitz_dom::Document::poll(&mut self.document, context.as_ref().map(|cx| {
             std::task::Context::from_waker(cx.waker())
         }));
@@ -262,7 +273,7 @@ impl blitz_dom::Document for AgencyBlitzDocument {
     }
 }
 
-#[cfg(all(feature = "blitz-runtime", feature = "blitz-inspector", unix))]
+#[cfg(all(feature = "blitz-runtime", unix))]
 impl blitz_control_protocol::ControlScriptBackend for AgencyBlitzDocument {
     fn dispatch_dom_event(&mut self, event: blitz_traits::events::DomEvent) {
         self.document.handle_dom_event(event);
@@ -364,17 +375,21 @@ impl izumo::DocumentHost for AgencyDocumentHost {
         }
     }
 
-    #[cfg(feature = "blitz-inspector")]
+    #[cfg(all(feature = "blitz-inspector", unix))]
     fn service_debug_controller(
         &self,
-        _document: &mut dyn blitz_dom::Document,
-        _controller: &mut blitz_script::DebugController,
-        _animation_time: f64,
+        document: &mut dyn blitz_dom::Document,
+        controller: &mut blitz_script::DebugController,
+        animation_time: f64,
     ) -> bool {
-        false
+        let Some(document) = agency_document_mut(document) else {
+            return false;
+        };
+        controller.service_pending_at(document, animation_time);
+        true
     }
 
-    #[cfg(all(feature = "blitz-inspector", unix))]
+    #[cfg(unix)]
     fn agent(
         &self,
         document: &mut dyn blitz_dom::Document,
@@ -393,14 +408,17 @@ impl izumo::DocumentHost for AgencyDocumentHost {
     #[cfg(all(feature = "blitz-inspector", unix))]
     fn diagnostics(
         &self,
-        _document: &mut dyn blitz_dom::Document,
-        _control: &mut blitz_control_protocol::in_process::DocumentControl,
-        _request: blitz_control_protocol::DiagnosticsRequest,
+        document: &mut dyn blitz_dom::Document,
+        control: &mut blitz_control_protocol::in_process::DocumentControl,
+        request: blitz_control_protocol::DiagnosticsRequest,
     ) -> blitz_control_protocol::DebugResponse {
-        blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError {
-            code: "unsupportedRequest".into(),
-            message: "AgencyZero's native page host does not implement diagnostics requests".into(),
-        })
+        match agency_document_mut(document) {
+            Some(doc) => blitz_diagnostics::run(doc, control, request),
+            None => blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError {
+                code: "unsupportedDocument".into(),
+                message: "document is not owned by AgencyZero".into(),
+            }),
+        }
     }
 
     #[cfg(all(feature = "blitz-inspector", unix))]
@@ -490,7 +508,7 @@ fn create_blitz_document(url: &str) -> Result<izumo::ApplicationDocument, String
         .map_err(|error| format!("could not evaluate compatibility prelude: {error}"))?;
     document.set_script_fetcher(EmbeddedBlitzScriptFetcher);
     Ok(izumo::ApplicationDocument::new(
-        Box::new(AgencyBlitzDocument { document, poll_hooks: Vec::new() }),
+        Box::new(AgencyBlitzDocument { document, poll_hooks: Vec::new(), window_waker: None }),
         Arc::new(AgencyDocumentHost),
     ))
 }
@@ -593,6 +611,7 @@ const IMPLEMENTED: &[&str] = &[
     "send_message",
     "get_settings",
     "set_settings",
+    "set_owner_settings",
     "get_study_summary",
     "export_study_events",
     "clear_study_events",
@@ -2027,6 +2046,40 @@ async fn set_settings(
     apply_settings_patch(patch, &state).await
 }
 
+/// Persist settings changed through the visible native Settings surface.
+///
+/// The generic settings command continues to reject security-sensitive keys.
+/// This narrow command accepts only the fields controlled by direct owner UI.
+#[tauri::command]
+async fn set_owner_settings(
+    patch: serde_json::Value,
+    state: State<'_, AppState>,
+) -> Result<GlobalSettings, String> {
+    const OWNER_FIELDS: &[&str] = &[
+        "agentProxyBinary",
+        "defaultAgent",
+        "defaultEffort",
+        "defaultPermission",
+        "envPolicy",
+        "forwardProxyVars",
+        "blitzControlEnabled",
+        "agent_proxy_binary",
+        "default_agent",
+        "default_effort",
+        "default_permission",
+        "env_policy",
+        "forward_proxy_vars",
+        "blitz_control_enabled",
+    ];
+    let object = patch
+        .as_object()
+        .ok_or_else(|| "owner settings patch must be an object".to_string())?;
+    if object.is_empty() || object.keys().any(|key| !OWNER_FIELDS.contains(&key.as_str())) {
+        return Err("owner settings patch contains an unsupported field".to_string());
+    }
+    apply_settings_patch(patch, &state).await
+}
+
 /// Apply one settings merge through the shared serialized write path.
 ///
 /// The Settings UI and owner-authorized Prompt Syntax both call this function,
@@ -2621,7 +2674,7 @@ fn migrate_forward(location: &mut location::DataLocation, found: &str) -> Result
 /// internally consistent. The source is opened only in recovery mode by the
 /// offline tool, every row is written into fresh indexes, and the destination
 /// must strict-open before it is published.
-fn is_persistence_load_refusal(error: &eyre::Report) -> bool {
+fn is_persistence_load_refusal(error: &worktable::eyre::Report) -> bool {
     error
         .downcast_ref::<worktable::prelude::PersistenceLoadError>()
         .is_some()
@@ -2630,7 +2683,7 @@ fn is_persistence_load_refusal(error: &eyre::Report) -> bool {
 /// Page format v3 deliberately refuses a v2 store, which is the typed signal
 /// for the automatic read-only export and staged conversion. This is a release
 /// boundary rather than evidence that the old bytes are corrupt.
-fn is_v2_page_format_refusal(error: &eyre::Report) -> bool {
+fn is_v2_page_format_refusal(error: &worktable::eyre::Report) -> bool {
     error
         .downcast_ref::<worktable::prelude::PersistenceLoadError>()
         .is_some_and(|error| {
@@ -3007,6 +3060,7 @@ fn main() {
             quit_app,
             quit_app_and_proxy,
             set_settings,
+            set_owner_settings,
             set_window_chrome,
             list_agent_status,
             models::list_models,

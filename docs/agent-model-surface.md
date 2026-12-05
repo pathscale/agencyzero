@@ -37,12 +37,30 @@ account may use are different sets, and only the account knows the second. The c
 own example: a Copilot Free plan lists twenty-three models and permits exactly one. So a
 picker offers choices to try, and the run reports what the account actually allows.
 
-## Authentication: OAuth throughout, no API keys
+## Authentication: OAuth or AgencyProxy credentials
 
-All three CLIs authenticate by subscription OAuth on this machine, and every technique
-below works under that. **Nothing here needs `ANTHROPIC_API_KEY`, and nothing calls the
-Anthropic API directly.** That is deliberate. Enumeration reads what the CLI already
-knows, so the GUI inherits whatever session the user has already established.
+All three CLIs can authenticate by subscription OAuth, and every discovery technique
+below works under that. AgencyProxy can also launch Claude with an API key. The bundled
+sidecar inherits `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, and related provider
+variables from the AgencyZero process without persisting their values in WorkTable.
+
+An external, secret-managed daemon can use the socket shown in Settings. Set
+`AZ_PROXY_SOCKET` in the AgencyZero process to select another socket. For example, a
+secret manager can stream a validated configuration with provider credentials directly
+into the daemon over stdin without putting the key in AgencyZero settings, argv, or files:
+
+```sh
+agent-secrets-cli set-api-key --config prd --provider claude \
+  --group agent-accounts/ANTHROPIC_API_KEY
+
+agent-secrets-cli render-agency-proxy-config --config prd \
+  --socket "$AZ_PROXY_SOCKET" \
+  --env claude:agent-accounts/ANTHROPIC_API_KEY \
+  | agency-proxy --config -
+```
+
+Enumeration still reads what the provider CLI knows. An API key changes authentication,
+not the model discovery contract.
 
 Two consequences worth holding on to:
 

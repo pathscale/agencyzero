@@ -48,6 +48,9 @@ const zh = {
   "owns live agent sessions across AgencyZero restarts":
     "在 AgencyZero 重启后继续持有实时智能体会话",
   "Sidecar status": "辅助进程状态",
+  Socket: "套接字",
+  "Set AZ_PROXY_SOCKET before launch to use an external daemon":
+    "启动前设置 AZ_PROXY_SOCKET 以使用外部守护进程",
   "checking the local endpoint": "正在检查本地端点",
   Connected: "已连接",
   Unavailable: "不可用",

@@ -10,7 +10,7 @@ members = [
 exclude = ["crates/wt-migrate/v2-reader"]
 
 [workspace.package]
-version = "0.8.69"
+version = "0.8.70"
 edition = "2024"
 publish = false
 
@@ -22,19 +22,16 @@ az-core = { path = "crates/core" }
 # time rather than at build time. Both are declared here so the pair cannot
 # drift: the crates inherit these, and sidecar staging asks cargo for the
 # resolved version instead of re-parsing the manifest to check they match.
-agency-proxy-client = "^0.1.11"
-agency-proxy-protocol = "^0.1.11"
+agency-proxy-client = "^0.1.13"
+agency-proxy-protocol = "^0.1.13"
 # The GUI and both storage tools compile the same schema against one resolved
 # WorkTable package. A workspace dependency prevents their compatible ranges
 # from drifting into separate copies without freezing the selected patch.
-worktable = "^1.11.0"
+worktable = "^1.13.10"
 
 # Heavy deps are declared per-crate on purpose: only apps/gui pulls in the
 # Tauri stack, so agent/proxy builds never trigger a webview toolchain build.
 
-# Local debugging only, alongside the path overrides in apps/gui/Cargo.toml.
-# The Ekojit adapter and renderer crates must resolve from the same checkouts so
-# the document and host traits have one identity throughout the graph.
 [profile.dev]
 # GUI diagnostics come from logs and backtraces. Generating full symbol tables
 # for WebKit and Tauri dependencies dominated clean local check time.

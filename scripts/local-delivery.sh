@@ -8,6 +8,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cargo_driver="$repo_root/scripts/cargo-vip.sh"
 mode=${1:-verify}
 rust_target=$(rustc -vV | sed -n 's/^host: //p')
 
@@ -37,16 +38,58 @@ case "$mode" in
 esac
 
 run_tauri() {
+  tauri_bin=""
   if command -v cargo-tauri >/dev/null 2>&1; then
-    cargo-tauri "$@"
+    tauri_bin=$(command -v cargo-tauri)
   elif [ -n "${CARGO_HOME:-}" ] && [ -x "$CARGO_HOME/bin/cargo-tauri" ]; then
-    "$CARGO_HOME/bin/cargo-tauri" "$@"
+    tauri_bin="$CARGO_HOME/bin/cargo-tauri"
   elif [ -x "$HOME/.cargo/bin/cargo-tauri" ]; then
-    "$HOME/.cargo/bin/cargo-tauri" "$@"
+    tauri_bin="$HOME/.cargo/bin/cargo-tauri"
   else
     echo "cargo-tauri is not installed; run: cargo install tauri-cli --version '^2.11'" >&2
     exit 1
   fi
+
+  VIP_INDEX_DEFAULT="sparse+https://crates.vip/crates-vip-57489e0cc84854db/"
+  export CARGO_REGISTRIES_VIP_INDEX="${CARGO_REGISTRIES_VIP_INDEX:-$VIP_INDEX_DEFAULT}"
+  export RUSTC_BOOTSTRAP="${RUSTC_BOOTSTRAP:-arc_swap}"
+
+  if [ "${CARGO_NET_OFFLINE:-false}" != "true" ] && command -v cargo-vip >/dev/null 2>&1 && {
+    [ -n "${CARGO_VIP_TOKEN:-}" ] || [ -n "${CARGO_VIP_KEY_ID:-}" ] || { [ -n "${HOME:-}" ] && [ -f "$HOME/.config/cargo-vip/credentials.toml" ]; }
+  }; then
+    vip_env_file=$(mktemp "${TMPDIR:-/tmp}/az-vip-env.XXXXXX")
+    vip_pid=""
+    cleanup_vip() {
+      [ -n "$vip_pid" ] && kill "$vip_pid" 2>/dev/null || true
+      rm -f "$vip_env_file"
+    }
+    trap cleanup_vip EXIT INT TERM
+    cargo-vip --serve env >"$vip_env_file" &
+    vip_pid=$!
+    vip_try=0
+    while [ "$vip_try" -lt 100 ] && [ ! -s "$vip_env_file" ]; do
+      if ! kill -0 "$vip_pid" 2>/dev/null; then
+        break
+      fi
+      sleep 0.1
+      vip_try=$((vip_try + 1))
+    done
+    if [ ! -s "$vip_env_file" ]; then
+      cleanup_vip
+      trap - EXIT INT TERM
+      echo "cargo-vip --serve env failed to start loopback registry proxy" >&2
+      exit 1
+    fi
+    # shellcheck disable=SC1090
+    . "$vip_env_file"
+    "$tauri_bin" "$@"
+    rc=$?
+    cleanup_vip
+    trap - EXIT INT TERM
+    return "$rc"
+  fi
+
+  "$tauri_bin" "$@"
 }
 
 pin_diagnostics_env() {
@@ -184,18 +227,18 @@ if [ "$mode" != "quick" ]; then
   echo "==> rust"
   (
     cd "$repo_root"
-    cargo fmt --all --check
+    "$cargo_driver" fmt --all --check
     # Not `--all-features`. `blitz-runtime` and `webview-runtime` are mutually
     # exclusive, and `apps/gui/src/main.rs` makes enabling both a compile error,
     # so the flag that means "check everything" is the one flag this workspace
     # cannot take: it fails before any lint or test runs. Name the runtime that
     # ships, with the inspector `stable` builds against.
-    cargo clippy --workspace --all-targets --features az-gui/blitz-inspector -- -D warnings
+    "$cargo_driver" clippy --workspace --all-targets --features az-gui/blitz-inspector -- -D warnings
     # Store-backed tests open several files apiece. macOS's default descriptor
     # ceiling can make the parallel harness fail with `Too many open files`,
     # masking healthy assertions as a broken release. Serial execution adds less
     # than a second here and keeps the delivery gate deterministic.
-    RUST_TEST_THREADS=${RUST_TEST_THREADS:-1} cargo test --workspace --features az-gui/blitz-inspector
+    RUST_TEST_THREADS=${RUST_TEST_THREADS:-1} "$cargo_driver" test --workspace --features az-gui/blitz-inspector
   )
 fi
 
@@ -234,7 +277,7 @@ case "$mode" in
     echo "==> az-gui (Blitz inspector)"
     (
       cd "$repo_root"
-      cargo build --release --features blitz-inspector -p az-gui
+      "$cargo_driver" build --release --features blitz-inspector -p az-gui
     )
     # Overwriting the executable and re-signing below both hit a running copy:
     # macOS SIGKILLs it for the signature it no longer matches, which reads as a

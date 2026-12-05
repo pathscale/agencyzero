@@ -31,6 +31,7 @@ pub(crate) fn with_user_local_bin(path: &OsStr, home: Option<&Path>) -> OsString
     if let Some(home) = home {
         candidates.extend([
             home.join(".local/bin"),
+            home.join(".cargo/bin"),
             home.join(".npm-global/bin"),
             home.join(".volta/bin"),
         ]);
@@ -51,16 +52,21 @@ pub(crate) fn with_user_local_bin(path: &OsStr, home: Option<&Path>) -> OsString
     std::env::join_paths(entries).unwrap_or_else(|_| path.to_os_string())
 }
 
+/// Resolve an executable name across the process `PATH`.
+pub fn binary_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(name))
+        .find(|candidate| is_executable(candidate))
+}
+
 /// Resolve the executable the selected provider adapter will spawn.
 ///
 /// This is intentionally cheaper than [`Probe::run`]: prompt submission needs
 /// a synchronous preflight, not another version and authentication subprocess
 /// on every turn. The full probe still owns Settings and onboarding status.
 pub fn executable_path(agent: Agent) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(agent.bin()))
-        .find(|candidate| is_executable(candidate))
+    binary_on_path(agent.bin())
 }
 
 #[cfg(unix)]

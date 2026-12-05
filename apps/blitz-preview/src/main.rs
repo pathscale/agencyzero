@@ -9,6 +9,13 @@ use blitz_script_ekojit::{EkojitDocument, NativePageDefect, PageSource, TypedNat
 use blitz_traits::shell::{ColorScheme, Viewport};
 use brotli::Decompressor;
 use izumo::{builder, set_document_factory, set_runtime_trace};
+
+#[cfg(all(feature = "diagnostics", unix))]
+#[path = "../../blitz_diagnostics.rs"]
+mod blitz_diagnostics;
+
+#[cfg(all(feature = "diagnostics", unix))]
+blitz_diagnostics::impl_debug_document!(PreviewBlitzDocument);
 use std::fs;
 #[cfg(not(test))]
 use std::fs::OpenOptions;
@@ -99,6 +106,7 @@ fn decompress_utf8(compressed: &[u8], label: &str) -> Result<String, String> {
 struct PreviewBlitzDocument {
     document: EkojitDocument,
     poll_hooks: Vec<izumo::DocumentPollHook>,
+    window_waker: Option<std::task::Waker>,
 }
 
 impl PreviewBlitzDocument {
@@ -144,6 +152,9 @@ impl Document for PreviewBlitzDocument {
         Document::handle_ui_event(&mut self.document, event)
     }
     fn poll(&mut self, context: Option<std::task::Context<'_>>) -> bool {
+        if let Some(context) = &context {
+            self.window_waker = Some(context.waker().clone());
+        }
         let mut work = Document::poll(&mut self.document, context.as_ref().map(|cx| std::task::Context::from_waker(cx.waker())));
         work |= self.run_poll_hooks(context.as_ref()); work
     }
@@ -215,16 +226,27 @@ impl izumo::DocumentHost for PreviewDocumentHost {
     fn add_poll_hook(&self, document: &mut dyn Document, hook: izumo::DocumentPollHook) {
         if let Some(doc) = preview_document_mut(document) { doc.poll_hooks.push(hook); }
     }
-    fn service_debug_controller(&self, _document: &mut dyn Document, _controller: &mut blitz_script::DebugController, _animation_time: f64) -> bool { false }
+    #[cfg(all(feature = "diagnostics", unix))]
+    fn service_debug_controller(&self, document: &mut dyn Document, controller: &mut blitz_script::DebugController, animation_time: f64) -> bool {
+        let Some(document) = preview_document_mut(document) else { return false; };
+        controller.service_pending_at(document, animation_time);
+        true
+    }
+    #[cfg(unix)]
     fn agent(&self, document: &mut dyn Document, control: &mut blitz_control_protocol::in_process::DocumentControl, request: blitz_control_protocol::AgentControlRequest) -> blitz_control_protocol::DebugResponse {
         match preview_document_mut(document) {
             Some(doc) => control.agent(doc, request),
             None => blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError { code: "unsupportedDocument".into(), message: "document is not owned by the preview".into() }),
         }
     }
-    fn diagnostics(&self, _document: &mut dyn Document, _control: &mut blitz_control_protocol::in_process::DocumentControl, _request: blitz_control_protocol::DiagnosticsRequest) -> blitz_control_protocol::DebugResponse {
-        blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError { code: "unsupportedRequest".into(), message: "preview diagnostics requests are unsupported".into() })
+    #[cfg(all(feature = "diagnostics", unix))]
+    fn diagnostics(&self, document: &mut dyn Document, control: &mut blitz_control_protocol::in_process::DocumentControl, request: blitz_control_protocol::DiagnosticsRequest) -> blitz_control_protocol::DebugResponse {
+        match preview_document_mut(document) {
+            Some(doc) => blitz_diagnostics::run(doc, control, request),
+            None => blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError { code: "unsupportedDocument".into(), message: "document is not owned by the preview".into() }),
+        }
     }
+    #[cfg(all(feature = "diagnostics", unix))]
     fn diagnostic_batch(&self, document: &dyn Document, console_after: u64, errors_after: u64, limit: usize) -> blitz_script::DiagnosticBatch {
         let empty = |next_sequence| blitz_script::DiagnosticStreamBatch { entries: Vec::new(), lost: 0, next_sequence };
         let Some(doc) = preview_document(document) else { return blitz_script::DiagnosticBatch { console: empty(console_after), errors: empty(errors_after) }; };
@@ -287,7 +309,7 @@ fn create_document(url: &str) -> Result<PreviewBlitzDocument, String> {
     initialize_preview_runtime(&mut document)?;
     document.set_script_fetcher(EmbeddedScriptFetcher);
     trace("document parsing completed");
-    Ok(PreviewBlitzDocument { document, poll_hooks: Vec::new() })
+    Ok(PreviewBlitzDocument { document, poll_hooks: Vec::new(), window_waker: None })
 }
 
 fn create_dist_document(dist: &std::path::Path, url: &str) -> Result<PreviewBlitzDocument, String> {
@@ -365,7 +387,7 @@ fn create_dist_document(dist: &std::path::Path, url: &str) -> Result<PreviewBlit
         .map_err(|error| error.to_string())?;
     initialize_preview_runtime(&mut document)?;
     document.set_script_fetcher(CapturedScriptFetcher { url: script_url, javascript });
-    Ok(PreviewBlitzDocument { document, poll_hooks: Vec::new() })
+    Ok(PreviewBlitzDocument { document, poll_hooks: Vec::new(), window_waker: None })
 }
 
 #[cfg(all(not(test), feature = "capture"))]

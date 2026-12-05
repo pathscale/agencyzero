@@ -13,21 +13,22 @@ build = "build.rs"
 # the one blitz-paint asked for. That is what stopped the capture feature, and
 # with it the only genuinely headless path, from building at all.
 anyrender = { package = "ps-anyrender", version = "^0.13.0" }
-anyrender_vello_cpu = { package = "ps-anyrender-vello-cpu", version = "^0.16.0", optional = true }
+anyrender_vello_cpu = { package = "ps-anyrender-vello-cpu", version = "^0.17.3", features = ["filters"], optional = true }
 # The ps-blitz line has to match izumo's: `izumo::set_document_factory` takes
 # a factory returning its own `ps-blitz-script` `ScriptDocument`, and a second
 # release line here would be a second, incompatible `ScriptDocument` type.
-blitz-dom = { package = "ps-blitz-dom", version = "^0.6.5", features = ["system-fonts"] }
-blitz-paint = { package = "ps-blitz-paint", version = "^0.6.5", features = ["scrollbars"] }
-blitz-script = { package = "ps-blitz-script", version = "^0.6.5", features = ["system-fonts"] }
-blitz-script-ekojit = { package = "ps-blitz-script-ekojit", version = "^0.1.0", path = "../../../ekojit/crates/blitz-script-ekojit", features = ["system-fonts"] }
-blitz-traits = { package = "ps-blitz-traits", version = "^0.6.5" }
+blitz-dom = { package = "ps-blitz-dom", version = "^0.7.0", features = ["system-fonts"] }
+blitz-paint = { package = "ps-blitz-paint", version = "^0.7.0", features = ["scrollbars"] }
+blitz-script = { package = "ps-blitz-script", version = "^0.7.0", features = ["system-fonts"] }
+blitz-script-ekojit = { package = "ps-blitz-script-ekojit", version = "^0.1.2", registry = "vip", features = ["system-fonts"] }
+blitz-traits = { package = "ps-blitz-traits", version = "^0.7.0" }
 brotli = { version = "^8.0.4", default-features = false, features = ["std"] }
 png = { version = "^0.18.1", optional = true }
-tauri = { version = "^2.11.5", default-features = false, features = ["compression"] }
-izumo = "^0.6.5"
-blitz-control-protocol = "^0.7.2"
+tauri = { version = "^2.13", default-features = false, features = ["compression"] }
+izumo = { version = "^0.7.1", features = ["tauri-compat"] }
+blitz-control-protocol = { version = "^0.8.0", default-features = false, features = ["engine"] }
 serde_json = "1"
+nagoya = { version = "^0.1.18", features = ["std"], optional = true }
 url = "^2.5.8"
 
 # For `--offscreen`: the activation policy has to be set before any window
@@ -53,7 +54,7 @@ capture = ["dep:anyrender_vello_cpu", "dep:png"]
 # `diagnosticsUnavailable`, which reads as a broken harness rather than a
 # missing feature. It is idle-cheap: the runtime flag still gates the work.
 default = ["diagnostics"]
-diagnostics = ["izumo/diagnostics", "blitz-script-ekojit/debug-control"]
+diagnostics = ["dep:nagoya", "izumo/diagnostics", "blitz-script-ekojit/debug-control"]
 
 [profile.release]
 codegen-units = 1

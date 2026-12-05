@@ -49,6 +49,9 @@ const en = {
   "owns live agent sessions across AgencyZero restarts":
     "owns live agent sessions across AgencyZero restarts",
   "Sidecar status": "Sidecar status",
+  Socket: "Socket",
+  "Set AZ_PROXY_SOCKET before launch to use an external daemon":
+    "Set AZ_PROXY_SOCKET before launch to use an external daemon",
   "checking the local endpoint": "checking the local endpoint",
   Connected: "Connected",
   Unavailable: "Unavailable",

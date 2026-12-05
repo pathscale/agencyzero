@@ -170,6 +170,8 @@ export interface AgencyZeroApi {
    */
   createStoreSnapshot(): Promise<string>;
   setSettings(patch: DeepPartial<GlobalSettings>): Promise<GlobalSettings>;
+  /** Persist a security-sensitive field changed through the owner Settings UI. */
+  setOwnerSettings(patch: DeepPartial<GlobalSettings>): Promise<GlobalSettings>;
   /**
    * Carry the window chrome's colours from the stylesheet to the native frame.
    *

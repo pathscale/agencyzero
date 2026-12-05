@@ -19,22 +19,18 @@ preview changes. It is a source review, not runtime acceptance.
   constructs its document unconditionally. The application may keep the
   dependency optional because its `blitz-runtime` feature gates the integration.
 
-## Public dependency gate
+## Published dependency sources
 
-The current working-tree manifests resolve the native backend through a sibling
-checkout. That package is not published, so a public clone cannot resolve the
-dependency. This integration is preserved locally for review, but it is not
-ready for a public PR until the dependency is available through a public source
-and the manifest no longer relies on a repository-relative sibling path.
+`ps-blitz-script-ekojit` resolves from the private `vip` registry through
+`cargo vip`. Set `CARGO_REGISTRIES_VIP_INDEX` to the PathScale sparse index and
+provide cargo-vip credentials before resolving either application manifest.
+Izumo, ps-blitz, and blitz-control-protocol resolve from crates.io. Neither
+manifest relies on a repository-relative sibling path.
 
 ## Remaining integration work
 
-- The GUI and preview host adapters currently return `unsupportedRequest` for
-  the diagnostics request surface. Their diagnostic batch methods expose only
-  the runtime's console and error entries, without lost-entry accounting.
-- Both adapters currently return `false` from debug-controller servicing.
-  Confirm which control and diagnostics behaviors the consumer needs before
-  claiming full inspector parity.
+- The GUI and preview diagnostic batches expose console and error entries
+  without lost-entry accounting.
 - Review error propagation from runtime setup and IPC registration. Current
   adapters intentionally discard some setup/evaluation results, so failures
   may not reach the caller.

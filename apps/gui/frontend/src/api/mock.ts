@@ -624,6 +624,11 @@ export function createMockApi(): AgencyZeroApi {
       return settle(settings);
     },
 
+    async setOwnerSettings(patch): Promise<GlobalSettings> {
+      settings = deepMerge(settings, patch);
+      return settle(settings);
+    },
+
     getStudySummary: () =>
       settle({
         enabled: settings.studyAnalytics.enabled,

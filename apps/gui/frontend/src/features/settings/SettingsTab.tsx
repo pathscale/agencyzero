@@ -747,6 +747,15 @@ export function SettingsTab(): JSX.Element {
                 </Button>
               </div>
             </Row>
+            <Row
+              label={tx("Socket")}
+              hint={tx("Set AZ_PROXY_SOCKET before launch to use an external daemon")}
+              stack
+            >
+              <span class="max-w-[420px] truncate font-mono text-az-muted text-ui-detail">
+                {state.agencyProxy?.socket ?? tx("checking the local endpoint")}
+              </span>
+            </Row>
             <div class="flex flex-wrap items-center justify-end gap-2 px-3.5 py-2.5">
               <span
                 role="status"

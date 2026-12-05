@@ -35,6 +35,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+cargo_driver="$repo_root/scripts/cargo-vip.sh"
 cd "$repo_root"
 
 mode="${1:-experimental}"
@@ -81,7 +82,7 @@ if grep -q '^\[patch\.crates-io\]' Cargo.toml; then
 fi
 
 for crate in ps-blitz-script ps-blitz-script-ekojit izumo; do
-  line="$(cargo tree -i "$crate" --depth 0 2>/dev/null | grep -v '^warning' | head -1 || true)"
+  line="$("$cargo_driver" tree -i "$crate" --depth 0 2>/dev/null | grep -v '^warning' | head -1 || true)"
   [ -n "$line" ] || fail "$crate is not in the dependency graph"
   printf '  %s\n' "$line"
   case "$line" in

@@ -516,6 +516,14 @@ impl AgencyProxy {
     }
 
     async fn connect(&self) -> Result<Client, String> {
+        if std::env::var_os("AZ_PROXY_SOCKET").is_some_and(|path| !path.is_empty()) {
+            crate::log!(
+                crate::log::Level::Info,
+                "proxy",
+                "using {} (source: AZ_PROXY_SOCKET)",
+                self.socket_path.display()
+            );
+        }
         match self.connection_state() {
             ConnectionState::Crashed => {
                 return Err(self.failure_message());
@@ -601,24 +609,15 @@ impl AgencyProxy {
                 )?;
             }
         }
-        let mut command = Command::new(&binary);
-        command
-            .arg("--socket")
-            .arg(&self.socket_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(path) = std::env::var_os("PATH") {
-            command.env("PATH", path);
+        let (mut child, secret_source) = spawn_proxy_process(&binary, &self.socket_path)
+            .map_err(|error| self.record_failure(error))?;
+        if let Some(source) = secret_source {
+            crate::log!(
+                crate::log::Level::Info,
+                "proxy",
+                "handed provider credentials to AgencyProxy over stdin ({source})"
+            );
         }
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                return Err(
-                    self.record_failure(format!("could not start {}: {error}", binary.display()))
-                );
-            }
-        };
         let captured_output = Arc::new(StdMutex::new(Vec::new()));
         if let Some(stdout) = child.stdout.take() {
             drain_proxy_output(stdout, captured_output.clone());
@@ -730,6 +729,10 @@ impl AgencyProxy {
 /// so existing System and Dev daemons keep their established endpoints.
 fn proxy_socket_path(config_dir: &Path) -> PathBuf {
     const SAFE_SOCKET_BYTES: usize = 100;
+
+    if let Some(path) = std::env::var_os("AZ_PROXY_SOCKET").filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
+    }
 
     let direct = config_dir.join("agency-proxy/runtime.sock");
     if direct.as_os_str().as_encoded_bytes().len() <= SAFE_SOCKET_BYTES {
@@ -870,10 +873,7 @@ where
         .name("agency-proxy-output".into())
         .spawn(move || {
             let mut chunk = [0_u8; 1024];
-            loop {
-                let Ok(read) = stream.read(&mut chunk) else {
-                    break;
-                };
+            while let Ok(read) = stream.read(&mut chunk) {
                 if read == 0 {
                     break;
                 }
@@ -949,6 +949,128 @@ async fn shutdown_legacy_proxy(client: &Client, mode: ShutdownMode) -> Result<()
             response => return Err(response_error(response)),
         }
     }
+}
+
+fn spawn_proxy_process(
+    binary: &Path,
+    socket_path: &Path,
+) -> Result<(std::process::Child, Option<String>), String> {
+    if let Some((child, source)) = try_spawn_secret_managed_proxy(binary, socket_path) {
+        return Ok((child, Some(source)));
+    }
+    let mut command = Command::new(binary);
+    command
+        .arg("--socket")
+        .arg(socket_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| format!("could not start {}: {error}", binary.display()))?;
+    Ok((child, None))
+}
+
+fn try_spawn_secret_managed_proxy(
+    binary: &Path,
+    socket_path: &Path,
+) -> Option<(std::process::Child, String)> {
+    // Caller-supplied ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN in the parent
+    // process environment already travels via standard inheritance; only invoke
+    // agent-secrets-cli when no explicit key is present in the environment.
+    if std::env::var_os("ANTHROPIC_API_KEY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("ANTHROPIC_AUTH_TOKEN").is_some_and(|v| !v.is_empty())
+    {
+        return None;
+    }
+    if std::env::var("AZ_PROXY_SECRET_BINDING")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "off" | "0" | "false"))
+    {
+        return None;
+    }
+    let secrets_bin = std::env::var_os("AGENT_SECRETS_CLI_BIN")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::agents::binary_on_path("agent-secrets-cli"))?;
+    let doppler_config = std::env::var("AZ_PROXY_DOPPLER_CONFIG")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "prd".into());
+    let binding = std::env::var("AZ_PROXY_SECRET_BINDING")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "claude:agent-accounts/ANTHROPIC_API_KEY".into());
+    let socket_str = socket_path.to_str()?;
+
+    let mut render = Command::new(&secrets_bin);
+    render
+        .args([
+            "render-agency-proxy-config",
+            "--config",
+            &doppler_config,
+            "--socket",
+            socket_str,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for entry in binding
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        render.args(["--env", entry]);
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        render.env("PATH", path);
+    }
+    let mut render_child = render.spawn().ok()?;
+    let mut pipe = render_child.stdout.take()?;
+    let mut payload = Vec::new();
+    let read_ok = pipe.read_to_end(&mut payload).is_ok();
+    drop(pipe);
+    let status = render_child.wait().ok()?;
+    if !read_ok || !status.success() || payload.is_empty() {
+        payload.fill(0);
+        return None;
+    }
+
+    let mut command = Command::new(binary);
+    command
+        .args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => {
+            payload.fill(0);
+            return None;
+        }
+    };
+    let wrote = if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write as _;
+        stdin.write_all(&payload).is_ok()
+    } else {
+        false
+    };
+    payload.fill(0);
+    if !wrote {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    Some((
+        child,
+        format!("agent-secrets-cli --config {doppler_config}"),
+    ))
 }
 
 fn proxy_binary(configured: Option<&Path>) -> Result<PathBuf, String> {
