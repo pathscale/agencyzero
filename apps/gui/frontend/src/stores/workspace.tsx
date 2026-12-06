@@ -771,7 +771,7 @@ export function createWorkspace() {
            * cleared the other.
            */
           setState((d) => {
-            d.settings = { ...next, theme };
+            reconcile({ ...next, theme })(d.settings);
           });
           syncWindowChrome(theme);
         }
@@ -801,7 +801,7 @@ export function createWorkspace() {
     );
     const next = await request;
     setState((d) => {
-      d.settings = next;
+      reconcile(next)(d.settings);
     });
     reconcileTabModels(next);
 
