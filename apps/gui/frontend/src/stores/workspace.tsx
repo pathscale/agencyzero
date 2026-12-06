@@ -803,6 +803,7 @@ export function createWorkspace() {
     setState((d) => {
       reconcile(next)(d.settings);
     });
+    flush();
     reconcileTabModels(next);
 
     if (patch.taskManager) {
@@ -3661,6 +3662,7 @@ export function createWorkspace() {
       setState((d) => {
         reconcile(next)(d.agents);
       });
+      flush();
     },
     /**
      * Re-read the catalogues, asking each CLI to enumerate where it can.
@@ -3788,6 +3790,7 @@ export function createWorkspace() {
       setState((d) => {
         reconcile(next)(d.models);
       });
+      flush();
     },
     /**
      * Add or remove a model from an agent's picker.

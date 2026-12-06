@@ -777,6 +777,21 @@ fn create_blitz_document(url: &str) -> Result<izumo::ApplicationDocument, String
             realm.realm_retained_count() as f64,
         ))
     }
+    fn realm_stats(
+        realm: &mut blitz_script_ekojit::embedder::RealmHost<'_>,
+        _args: &[blitz_script_ekojit::embedder::HostValue],
+    ) -> Result<
+        blitz_script_ekojit::embedder::HostValue,
+        blitz_script_ekojit::embedder::NativeFailure,
+    > {
+        let (globals, arena, code, units, heap, roots) = realm.realm_stats();
+        let text = format!(
+            "globals={globals} arena={arena} code={code} units={units} heap={heap} roots={roots}"
+        );
+        Ok(blitz_script_ekojit::embedder::HostValue::Utf16(
+            text.encode_utf16().collect::<Vec<u16>>().into(),
+        ))
+    }
     fn get_scroll_height(
         realm: &mut blitz_script_ekojit::embedder::RealmHost<'_>,
         args: &[blitz_script_ekojit::embedder::HostValue],
@@ -853,7 +868,8 @@ fn create_blitz_document(url: &str) -> Result<izumo::ApplicationDocument, String
             realm.register_intrinsic("__azScrollIntoView", 1, queue_scroll_into_view)?;
             realm.register_intrinsic("__azSetScrollTop", 2, queue_set_scroll_top)?;
             realm.register_intrinsic("__azGetScrollHeight", 1, get_scroll_height)?;
-            realm.register_intrinsic("__azRetainedCount", 0, retained_count)
+            realm.register_intrinsic("__azRetainedCount", 0, retained_count)?;
+            realm.register_intrinsic("__azRealmStats", 0, realm_stats)
         })
         .map_err(|error| format!("could not register host intrinsics: {error:?}"))?;
     let prelude = r#"

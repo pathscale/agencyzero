@@ -174,3 +174,4 @@ ps-vello = { path = "../ps-vello/vello" }
 ps-vello-encoding = { path = "../ps-vello/vello_encoding" }
 ps-vello-shaders = { path = "../ps-vello/vello_shaders" }
 agent-abstraction = { path = "../RustAgentAbstraction" }
+ps-anyrender-vello = { path = "../ps-anyrender-0.14/crates/anyrender_vello" }

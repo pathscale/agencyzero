@@ -18,6 +18,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  flush,
   For,
   onCleanup,
   onSettled,
@@ -241,7 +242,10 @@ export function SettingsTab(): JSX.Element {
       // frozen whenever the store write after the backend answer threw.
       // Not gated by `alive`: the counters live at module scope so a pane
       // that remounted mid round trip still shows the finished call.
-      .finally(() => setAgentCheckGeneration((generation) => generation + 1));
+      .finally(() => {
+        setAgentCheckGeneration((generation) => generation + 1);
+        flush();
+      });
   };
 
   const refreshModels = (): void => {
@@ -249,7 +253,10 @@ export function SettingsTab(): JSX.Element {
     void actions
       .refreshModels()
       .catch(alive((cause) => setModelRefreshError(describeError(cause))))
-      .finally(() => setModelRefreshGeneration((generation) => generation + 1));
+      .finally(() => {
+        setModelRefreshGeneration((generation) => generation + 1);
+        flush();
+      });
   };
 
   // Settings needs one current snapshot when it opens. Later changes arrive
