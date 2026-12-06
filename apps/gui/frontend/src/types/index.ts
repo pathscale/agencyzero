@@ -55,8 +55,8 @@ export type ProjectStatus =
  */
 export type TabStatus = "running" | "blocked" | "error" | "ready" | "quiet";
 
-/** `Agent` in the crate. Settings covers all four; project tabs expose Claude, Codex, and Grok. */
-export type Agent = "claude" | "codex" | "copilot" | "grok";
+/** `Agent` in the crate. Settings covers all five; project tabs expose Claude, Claude API, Codex, and Grok. */
+export type Agent = "claude" | "claude-api" | "codex" | "copilot" | "grok";
 
 /** `Permission` in the crate. `read_only` is the default and widens deliberately. */
 export type Permission = "read_only" | "plan" | "ask" | "edit" | "auto" | "bypass";

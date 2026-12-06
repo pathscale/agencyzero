@@ -83,7 +83,7 @@ pub struct ProjectPanelData {
 
 /// Attach the project's session id, which lives in `kv` rather than on the row.
 fn with_session(mut dto: ProjectDto, tables: &crate::db::tables::Tables) -> ProjectDto {
-    for agent in [Agent::Claude, Agent::Codex, Agent::Grok] {
+    for agent in [Agent::Claude, Agent::ClaudeApi, Agent::Codex, Agent::Grok] {
         // The real pointer, not the effective one: a session the owner set
         // aside is still theirs and still resumable, and hiding it is what
         // made a non-destructive reset look exactly like the destructive one.
@@ -409,7 +409,12 @@ async fn record_item_completion(tables: &Tables, row: &ProjectItemRow, actor: Op
         return;
     }
     let agent = actor
-        .filter(|agent| matches!(*agent, "claude" | "codex" | "copilot" | "grok"))
+        .filter(|agent| {
+            matches!(
+                *agent,
+                "claude" | "claude-api" | "codex" | "copilot" | "grok"
+            )
+        })
         .map(str::to_string)
         .or_else(|| tables.kv_get(&item_agent_key(&row.id)))
         .unwrap_or_else(|| "owner".to_string());
@@ -1194,6 +1199,8 @@ fn session_key(project_id: &str) -> String {
 fn agent_session_key(project_id: &str, agent: Agent) -> String {
     match agent {
         Agent::Claude => session_key(project_id),
+        Agent::ClaudeApi => format!("session:claude-api:{project_id}"),
+        Agent::Gemini => format!("session:gemini:{project_id}"),
         Agent::Codex => format!("session:codex:{project_id}"),
         Agent::Copilot => format!("session:copilot:{project_id}"),
         Agent::Grok => format!("session:grok:{project_id}"),
@@ -1246,7 +1253,7 @@ fn unresponsive_resume_was_not_disproven(
 /// Match both the provider and the id so an unrelated model or server failure can
 /// never erase a healthy resume pointer.
 fn claude_rejected_resume(agent: Agent, resume: Option<&str>, error: &str) -> bool {
-    agent == Agent::Claude
+    agent.is_claude()
         && resume.is_some_and(|session| {
             !session.is_empty()
                 && error.contains("No conversation found with session ID:")
@@ -1354,6 +1361,8 @@ fn event_proves_turn_started(agent: Agent, codex_session_opened: bool, event: &E
 fn agent_wire_name(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "claude",
+        Agent::ClaudeApi => "claude-api",
+        Agent::Gemini => "gemini",
         Agent::Codex => "codex",
         Agent::Copilot => "copilot",
         Agent::Grok => "grok",
@@ -2151,6 +2160,7 @@ fn proxy_permission(raw: &str) -> &'static str {
 fn parse_agent(raw: Option<&str>) -> Result<Agent, String> {
     match raw.unwrap_or("claude") {
         "claude" => Ok(Agent::Claude),
+        "claude-api" => Ok(Agent::ClaudeApi),
         "codex" => Ok(Agent::Codex),
         "grok" => Ok(Agent::Grok),
         "copilot" => Err("Copilot projects are not available yet".into()),
@@ -2169,6 +2179,7 @@ fn parse_agent(raw: Option<&str>) -> Result<Agent, String> {
 fn parse_review_agent(raw: Option<&str>) -> Result<Agent, String> {
     match raw.unwrap_or("claude") {
         "claude" => Ok(Agent::Claude),
+        "claude-api" => Ok(Agent::ClaudeApi),
         "codex" => Ok(Agent::Codex),
         "copilot" => Ok(Agent::Copilot),
         "grok" => Ok(Agent::Grok),
@@ -8651,10 +8662,10 @@ pub async fn compact_project_with(
     // from the project's directories and never asked the session where it
     // lives, so compacting a project whose session was recorded elsewhere
     // failed every time while an ordinary turn on the same project worked.
-    if matches!(agent, Agent::Claude | Agent::Grok)
+    if matches!(agent, Agent::Claude | Agent::ClaudeApi | Agent::Grok)
         && let Some(session) = session.as_deref()
         && let Some(home) = match agent {
-            Agent::Claude => crate::chat_import::claude_session_cwd(session),
+            Agent::Claude | Agent::ClaudeApi => crate::chat_import::claude_session_cwd(session),
             Agent::Grok => crate::chat_import::grok_session_cwd(session),
             _ => None,
         }
@@ -9909,13 +9920,20 @@ pub async fn delete_project(
             );
         }
     }
-    let mut keys = [Agent::Claude, Agent::Codex, Agent::Copilot, Agent::Grok]
-        .map(|agent| agent_session_key(&id, agent))
-        .to_vec();
+    let mut keys = [
+        Agent::Claude,
+        Agent::ClaudeApi,
+        Agent::Codex,
+        Agent::Copilot,
+        Agent::Grok,
+    ]
+    .map(|agent| agent_session_key(&id, agent))
+    .to_vec();
     keys.extend([
         io_persist_key(&id),
         crate::notes::checkpoints_key(&id),
         crate::notes::checkpoint_mark_key(&id, "claude"),
+        crate::notes::checkpoint_mark_key(&id, "claude-api"),
         crate::notes::checkpoint_mark_key(&id, "codex"),
         crate::notes::checkpoint_mark_key(&id, "copilot"),
         crate::notes::checkpoint_mark_key(&id, "grok"),
@@ -10625,9 +10643,9 @@ fn invocation_scope(
     // the honest arrangement: the session decides where it runs, the project
     // decides what it may touch.
     let (cwd, extra_dirs) = match resume.as_deref().filter(|id| !id.is_empty()) {
-        Some(session) if matches!(agent, Agent::Claude | Agent::Grok) => {
+        Some(session) if matches!(agent, Agent::Claude | Agent::ClaudeApi | Agent::Grok) => {
             match match agent {
-                Agent::Claude => crate::chat_import::claude_session_cwd(session),
+                Agent::Claude | Agent::ClaudeApi => crate::chat_import::claude_session_cwd(session),
                 Agent::Grok => crate::chat_import::grok_session_cwd(session),
                 _ => None,
             } {
@@ -11684,7 +11702,7 @@ fn build_proxy_request(
     let human_reviews = asks && !auto_allows(permission);
     let permission = proxy_permission(permission);
     let mut environment = std::collections::BTreeMap::new();
-    if agent == Agent::Claude {
+    if agent.is_claude() {
         environment.insert("ENABLE_PROMPT_CACHING_1H".into(), "1".into());
     }
     if forward_proxy_vars {
@@ -12799,9 +12817,10 @@ async fn drive_run(
                  * here — audited in the I/O panel, never silently.
                  */
                 let signature = approval_signature(&approval.tool, &approval.input);
-                let by_rule = !signature.is_empty() && load_rules(&tables, &project_id)
-                    .iter()
-                    .any(|rule| rule == &signature);
+                let by_rule = !signature.is_empty()
+                    && load_rules(&tables, &project_id)
+                        .iter()
+                        .any(|rule| rule == &signature);
                 // Auto answers its own questions. The channel is open precisely
                 // so this can be a yes: with it closed the provider refuses the
                 // same request unilaterally, which is what made Auto feel like
@@ -13065,7 +13084,7 @@ async fn drive_run(
                                 &line,
                                 &mut FenceState(directive_state.fenced.0),
                             )
-                                .and_then(crate::directives::parse_authored),
+                            .and_then(crate::directives::parse_authored),
                             Some(crate::directives::Authored::Directive(
                                 crate::directives::Directive::Pong
                             ))
@@ -13103,11 +13122,9 @@ async fn drive_run(
                      */
                     if let Some(crate::directives::Authored::Directive(
                         crate::directives::Directive::ExtendWatchdog { what, seconds },
-                    )) = authored_directive_line(
-                        &line,
-                        &mut FenceState(directive_state.fenced.0),
-                    )
-                        .and_then(crate::directives::parse_authored)
+                    )) =
+                        authored_directive_line(&line, &mut FenceState(directive_state.fenced.0))
+                            .and_then(crate::directives::parse_authored)
                     {
                         let granted = seconds
                             .clamp(RUN_IDLE_TIMEOUT.as_secs(), MAX_DECLARED_BLOCKING.as_secs());

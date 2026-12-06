@@ -60,3 +60,11 @@ fi
 
 QA_DESCRIPTOR="$descriptor_path" QA_LOG="$ROOT/target/qa-full.txt" \
   "$ROOT/scripts/qa-run-groups.sh"
+
+if grep -Eq 'native runtime error|native script realm terminated|REACTIVITY_HALTED|host eval failed|izumo event listener failed' \
+  "$ROOT/target/qa-full-app.log" "$PROFILE/logs/az-gui.log" 2>/dev/null; then
+  echo "QA failed: native script runtime error or halted reactivity detected in logs" >&2
+  grep -En 'native runtime error|native script realm terminated|REACTIVITY_HALTED|host eval failed|izumo event listener failed' \
+    "$ROOT/target/qa-full-app.log" "$PROFILE/logs/az-gui.log" >&2 || true
+  exit 1
+fi

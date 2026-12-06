@@ -1003,7 +1003,7 @@ fn try_spawn_secret_managed_proxy(
     let binding = std::env::var("AZ_PROXY_SECRET_BINDING")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "claude:agent-accounts/ANTHROPIC_API_KEY".into());
+        .unwrap_or_else(|| "claude-api:agent-accounts/ANTHROPIC_API_KEY".into());
     let socket_str = socket_path.to_str()?;
 
     let mut render = Command::new(&secrets_bin);
@@ -1018,11 +1018,7 @@ fn try_spawn_secret_managed_proxy(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    for entry in binding
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    for entry in binding.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         render.args(["--env", entry]);
     }
     if let Some(path) = std::env::var_os("PATH") {
@@ -1524,8 +1520,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
     use std::process::{Command, Stdio};
-    use std::sync::{Arc, Mutex as StdMutex};
     use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::{Arc, Mutex as StdMutex};
 
     #[test]
     fn only_a_cold_proxy_may_be_started_automatically() {

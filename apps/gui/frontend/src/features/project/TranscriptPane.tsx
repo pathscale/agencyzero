@@ -34,9 +34,10 @@ import {
   isTransientStop,
   relativeTime,
 } from "~/lib/format";
-import { AGENT_LABELS } from "~/lib/labels";
+import { AGENT_LABELS, isClaudeAgent } from "~/lib/labels";
 import { log } from "~/lib/log";
 import { record as recordPerf } from "~/lib/perf";
+import { isBlitz } from "~/lib/platform";
 import { costLabel, estimateTurnCost } from "~/lib/pricing";
 import { compactCount } from "~/lib/stats";
 import { agentTurnLabels, streamingTurnNumber } from "~/lib/turns";
@@ -280,6 +281,7 @@ export function TranscriptPane(props: {
   let userScrollIntent = false;
   let slidingWindow = false;
   let revealFrame: number | undefined;
+  let revealStepTimer: number | undefined;
   const markScrollIntent = (): void => {
     userScrollIntent = true;
   };
@@ -292,13 +294,15 @@ export function TranscriptPane(props: {
    * of prose and says nothing about the displacement the reader would feel.
    * The height fallback covers the case where no row is laid out to measure.
    */
-  const slideWindow = (move: () => void, afterRestore?: () => void): void => {
+  const slideWindow = (
+    move: (scheduleRestore: () => void) => boolean | void,
+    afterRestore?: () => void,
+  ): void => {
     if (slidingWindow) return;
     slidingWindow = true;
     const previousHeight = scroller.scrollHeight;
     const previousTop = scroller.scrollTop;
     const anchor = viewportAnchor(scroller);
-    move();
     const restoreAnchor = (): void => {
       revealFrame = undefined;
       /*
@@ -323,8 +327,13 @@ export function TranscriptPane(props: {
       // here drains that queue. See the flush in `fill`.
       flush();
     };
-    if (typeof requestAnimationFrame === "undefined") queueMicrotask(restoreAnchor);
-    else revealFrame = requestAnimationFrame(restoreAnchor);
+    const scheduleRestore = (): void => {
+      if (typeof requestAnimationFrame === "undefined") queueMicrotask(restoreAnchor);
+      else revealFrame = requestAnimationFrame(restoreAnchor);
+    };
+    if (move(scheduleRestore) !== false) {
+      scheduleRestore();
+    }
   };
   const revealEarlier = (afterRestore?: () => void): void => {
     const view = visibleTimeline();
@@ -341,27 +350,69 @@ export function TranscriptPane(props: {
     }
     if (slidingWindow || view.hidden === 0) return;
     setPinned(false);
-    slideWindow(() => {
+    slideWindow((scheduleRestore) => {
       const size = untrack(visibleEntries);
       if (size < TRANSCRIPT_MAX_ENTRIES) {
-        setVisibleEntries(Math.min(TRANSCRIPT_MAX_ENTRIES, size + TRANSCRIPT_PAGE_SIZE));
-        /*
-         * Land it before the next reveal reads it back.
-         *
-         * Solid 2 queues the write, and `size` above is exactly that read: two
-         * reveals in a row both saw the pre-reveal count, so the second asked
-         * for a window it had already opened and the transcript stopped
-         * growing after one page.
-         */
+        const target = Math.min(TRANSCRIPT_MAX_ENTRIES, size + TRANSCRIPT_PAGE_SIZE);
+        if (!isBlitz() || typeof window === "undefined") {
+          setVisibleEntries(target);
+          flush();
+          return true;
+        }
+        // Under ekojit, mounting 12 markdown-parsed message rows inside one
+        // synchronous task activation can exceed the per-task InstructionBudget.
+        // Mount 2 rows immediately and step the remainder across 0ms timer tasks.
+        const stepSize = 2;
+        const firstNext = Math.min(target, size + stepSize);
+        setVisibleEntries(firstNext);
         flush();
-        return;
+        if (firstNext >= target) return true;
+        const advance = () => {
+          revealStepTimer = undefined;
+          const cur = untrack(visibleEntries);
+          const next = Math.min(target, cur + stepSize);
+          setVisibleEntries(next);
+          flush();
+          if (next < target) {
+            revealStepTimer = window.setTimeout(advance, 0);
+          } else {
+            scheduleRestore();
+          }
+        };
+        revealStepTimer = window.setTimeout(advance, 0);
+        return false;
       }
       // At the ceiling the page revealed above is paid for by dropping the
       // page furthest below the reader. This is the eviction: without it the
       // window only grew and a long read mounted the whole thread.
       const entries = untrack(timeline);
-      const edge = entries.length - view.trailing - 1 - TRANSCRIPT_PAGE_SIZE;
-      setWindowEdge(entryKey(entries[Math.max(0, edge)]));
+      const startIndex = entries.length - view.trailing - 1;
+      const targetEdge = Math.max(0, startIndex - TRANSCRIPT_PAGE_SIZE);
+      if (!isBlitz() || typeof window === "undefined") {
+        setWindowEdge(entryKey(entries[targetEdge]));
+        return true;
+      }
+      const stepSize = 2;
+      let cursor = Math.max(targetEdge, startIndex - stepSize);
+      setWindowEdge(entryKey(entries[cursor]));
+      flush();
+      if (cursor <= targetEdge) return true;
+      const advanceSlide = () => {
+        revealStepTimer = undefined;
+        const latest = untrack(timeline);
+        cursor = Math.max(targetEdge, cursor - stepSize);
+        if (cursor < latest.length) {
+          setWindowEdge(entryKey(latest[cursor]));
+          flush();
+        }
+        if (cursor > targetEdge) {
+          revealStepTimer = window.setTimeout(advanceSlide, 0);
+        } else {
+          scheduleRestore();
+        }
+      };
+      revealStepTimer = window.setTimeout(advanceSlide, 0);
+      return false;
     }, afterRestore);
   };
   const revealLater = (): void => {
@@ -597,6 +648,9 @@ export function TranscriptPane(props: {
     }
     if (revealFrame !== undefined && typeof cancelAnimationFrame !== "undefined") {
       cancelAnimationFrame(revealFrame);
+    }
+    if (revealStepTimer !== undefined && typeof clearTimeout !== "undefined") {
+      clearTimeout(revealStepTimer);
     }
   });
 
@@ -1495,7 +1549,7 @@ export function MessageCost(props: { message: Message }): JSX.Element {
           <Show when={value().usd !== null}>
             <span
               class={
-                props.message.agent === "claude" && !value().estimated && value().usd! > 2
+                isClaudeAgent(props.message.agent) && !value().estimated && value().usd! > 2
                   ? "font-semibold text-error"
                   : "text-az-faint"
               }

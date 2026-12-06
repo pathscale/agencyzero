@@ -437,8 +437,8 @@ const HOME_TAB: Tab = {
 };
 
 /** Project runs support these providers; Copilot remains Settings-only. */
-function isProjectAgent(agent: Agent): agent is "claude" | "codex" | "grok" {
-  return agent === "claude" || agent === "codex" || agent === "grok";
+function isProjectAgent(agent: Agent): agent is "claude" | "claude-api" | "codex" | "grok" {
+  return agent === "claude" || agent === "claude-api" || agent === "codex" || agent === "grok";
 }
 
 function compatiblePermission(
@@ -953,6 +953,26 @@ export function createWorkspace() {
     return projectId ? (state.projects.find((project) => project.id === projectId) ?? null) : null;
   });
 
+  const forkByItemId = createMemo<ReadonlyMap<string, Project>>((previous) => {
+    const next = new Map<string, Project>();
+    for (const project of state.projects) {
+      const itemId = project.forkedFrom?.itemId;
+      if (itemId) next.set(itemId, project);
+    }
+    if (
+      previous &&
+      previous.size === next.size &&
+      Array.from(next.entries()).every(([key, project]) => previous.get(key) === project)
+    ) {
+      return previous;
+    }
+    return next;
+  });
+
+  function forkForItem(itemId: string): Project | undefined {
+    return forkByItemId().get(itemId);
+  }
+
   /**
    * The dot on a tab, derived rather than stored: an unresolved moderator hold
    * outranks a live tool call, which outranks quiet. Storing it would mean
@@ -1035,7 +1055,7 @@ export function createWorkspace() {
 
   /** Models enabled in Settings for the two project-capable agents. */
   const promptModels = createMemo(() => {
-    return (["claude", "codex", "grok"] as const).flatMap((agent) => {
+    return (["claude", "claude-api", "codex", "grok"] as const).flatMap((agent) => {
       const catalogue = state.models.find((entry) => entry.agent === agent);
       const enabled = state.settings?.models[agent].enabled ?? [];
       const provider = AGENT_LABELS[agent];
@@ -1659,6 +1679,7 @@ export function createWorkspace() {
         );
       }
     } catch (cause) {
+      booting = undefined;
       // A half-loaded workspace is not something to render as if it were whole.
       log.error(`boot failed: ${describeError(cause)}`);
       setState((d) => {
@@ -1780,9 +1801,9 @@ export function createWorkspace() {
     return state.settings?.defaultEffort ?? FALLBACK_EFFORT;
   }
 
-  function defaultAgent(): "claude" | "codex" | "grok" {
+  function defaultAgent(): "claude" | "claude-api" | "codex" | "grok" {
     const agent = state.settings?.defaultAgent;
-    if (agent === "codex" || agent === "grok") return agent;
+    if (agent === "codex" || agent === "grok" || agent === "claude-api") return agent;
     return "claude";
   }
 
@@ -1939,10 +1960,12 @@ export function createWorkspace() {
     bind("item:updated", upsertItem);
 
     bind("item:deleted", ({ id, projectId }) => {
+      if (!state.items[projectId]?.some((item) => item.id === id)) return;
       setState((d) => {
-        d.items[projectId] = ((list = []) => list.filter((item) => item.id !== id))(
-          d.items[projectId],
-        );
+        const list = d.items[projectId];
+        if (!list) return;
+        const index = list.findIndex((item) => item.id === id);
+        if (index >= 0) list.splice(index, 1);
       });
     });
 
@@ -2692,35 +2715,33 @@ export function createWorkspace() {
     fullyLoaded.delete(projectId);
     taskLogPaging.delete(projectId);
     projectLoads.delete(projectId);
-    setState((d) => {
-      d.projects = ((projects) => projects.filter((project) => project.id !== projectId))(
-        d.projects,
-      );
-    });
+    projectPanelLoads.delete(projectId);
     // Every per-project record, not a subset: leaving some behind let the
     // record key-sets diverge, so a value could be absent under a key another
-    // record still had — which is how window-wide `Object.values(...)` reads
-    // met an undefined value. Delete top-level keys only (nested-node deletes
-    // strand the reactive proxy; see `run:rate_limit_cleared`).
+    // record still had, which is how window-wide `Object.values(...)` reads
+    // met an undefined value. Delete top-level keys only when present so
+    // unhydrated records do not fire whole-map key invalidations.
     setState((draft) => {
-      delete draft.items[projectId];
-      delete draft.messages[projectId];
-      delete draft.messageReceipts[projectId];
-      delete draft.running[projectId];
-      delete draft.taskLog[projectId];
-      delete draft.logTotals[projectId];
-      delete draft.rateLimits[projectId];
-      delete draft.agentIo[projectId];
-      delete draft.streaming[projectId];
-      delete draft.pullRequests[projectId];
-      delete draft.questions[projectId];
-      delete draft.pendingApprovals[projectId];
-      delete draft.runStatus[projectId];
-      delete draft.queued[projectId];
-      delete draft.compacting[projectId];
-      delete draft.pendingCompact[projectId];
-      delete draft.commands[projectId];
-      delete draft.transcriptPositions[projectId];
+      const index = draft.projects.findIndex((project) => project.id === projectId);
+      if (index >= 0) draft.projects.splice(index, 1);
+      if (projectId in draft.items) delete draft.items[projectId];
+      if (projectId in draft.messages) delete draft.messages[projectId];
+      if (projectId in draft.messageReceipts) delete draft.messageReceipts[projectId];
+      if (projectId in draft.running) delete draft.running[projectId];
+      if (projectId in draft.taskLog) delete draft.taskLog[projectId];
+      if (projectId in draft.logTotals) delete draft.logTotals[projectId];
+      if (projectId in draft.rateLimits) delete draft.rateLimits[projectId];
+      if (projectId in draft.agentIo) delete draft.agentIo[projectId];
+      if (projectId in draft.streaming) delete draft.streaming[projectId];
+      if (projectId in draft.pullRequests) delete draft.pullRequests[projectId];
+      if (projectId in draft.questions) delete draft.questions[projectId];
+      if (projectId in draft.pendingApprovals) delete draft.pendingApprovals[projectId];
+      if (projectId in draft.runStatus) delete draft.runStatus[projectId];
+      if (projectId in draft.queued) delete draft.queued[projectId];
+      if (projectId in draft.compacting) delete draft.compacting[projectId];
+      if (projectId in draft.pendingCompact) delete draft.pendingCompact[projectId];
+      if (projectId in draft.commands) delete draft.commands[projectId];
+      if (projectId in draft.transcriptPositions) delete draft.transcriptPositions[projectId];
     });
     closeTab(projectId);
   }
@@ -2930,12 +2951,20 @@ export function createWorkspace() {
 
   /** Create or reopen the dedicated child chat attached to one parent item. */
   async function forkItem(itemId: string): Promise<Project> {
-    const item = Object.values(state.items)
-      .flat()
-      .find((candidate) => candidate.id === itemId);
-    if (!item) throw new Error(`unknown item: ${itemId}`);
-    const parentTab = state.tabs.find((tab) => tab.projectId === item.projectId);
+    // The backend is the authority on whether the item exists and rejects an
+    // unknown id itself. The local copy only picks the parent tab whose agent
+    // settings the fork inherits, so a missed local lookup (the item lives in
+    // a project whose list is not loaded here) must not abort the fork.
+    let parentProjectId: string | undefined;
+    for (const projectId of Object.keys(state.items)) {
+      if ((state.items[projectId] ?? []).some((candidate) => candidate.id === itemId)) {
+        parentProjectId = projectId;
+        break;
+      }
+    }
     const project = await client().forkItem(itemId);
+    parentProjectId ??= project.forkedFrom?.projectId;
+    const parentTab = state.tabs.find((tab) => tab.projectId === parentProjectId);
     upsertProject(project);
     setState((d) => {
       d.items[project.id] = state.items[project.id] ?? [];
@@ -3438,14 +3467,21 @@ export function createWorkspace() {
       return item;
     },
     async deleteItem(id: string) {
-      const previous = Object.values(state.items)
-        .flat()
-        .find((item) => item.id === id);
+      let previous: ProjectItem | undefined;
+      for (const projectId in state.items) {
+        const found = state.items[projectId]?.find((item) => item.id === id);
+        if (found) {
+          previous = found;
+          break;
+        }
+      }
       if (previous) {
+        const targetProjectId = previous.projectId;
         setState((d) => {
-          d.items[previous.projectId] = (d.items[previous.projectId] ?? []).filter(
-            (item) => item.id !== id,
-          );
+          const list = d.items[targetProjectId];
+          if (!list) return;
+          const index = list.findIndex((item) => item.id === id);
+          if (index >= 0) list.splice(index, 1);
         });
       }
       try {
@@ -3814,6 +3850,7 @@ export function createWorkspace() {
     capabilitiesFor,
     permissionsFor,
     itemsFor,
+    forkForItem,
     runningFor,
     openItemCount,
     promptModels,

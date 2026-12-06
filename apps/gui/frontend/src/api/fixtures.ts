@@ -620,6 +620,10 @@ export const SETTINGS: GlobalSettings = {
       enabled: ["default", "opus", "sonnet", "haiku", "opus[1m]", "sonnet[1m]"],
       default: "sonnet",
     },
+    "claude-api": {
+      enabled: ["default", "opus", "sonnet", "haiku", "opus[1m]", "sonnet[1m]"],
+      default: "sonnet",
+    },
     codex: {
       enabled: ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
       default: "gpt-5.6-sol",

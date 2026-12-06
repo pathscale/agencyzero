@@ -157,3 +157,7 @@ fixture backend accordingly, and the UI greys out anything still on fixtures. Th
 and both proxies are stub binaries that print their version and exit. See
 [`apps/gui/frontend/README.md`](apps/gui/frontend/README.md) for exactly where the
 boundary sits, and the wiring plan for what is left.
+
+## Build status
+
+Temporarily broken for outside builds: this depends on private crates (`ekojit`, `ps-codegen`, and the crates.vip registry) that will be open sourced later. Until then it only builds inside the PathScale workspace with those checkouts next to it.

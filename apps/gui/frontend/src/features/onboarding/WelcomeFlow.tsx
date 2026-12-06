@@ -12,7 +12,7 @@ import { useWorkspace } from "~/stores/workspace";
 import type { Agent, ChatImportSource, Permission, StoreBackupSelection } from "~/types";
 
 const LAST_STEP = 4;
-const PROJECT_AGENTS: Agent[] = ["claude", "codex", "grok"];
+const PROJECT_AGENTS: Agent[] = ["claude", "claude-api", "codex", "grok"];
 type GuidedPermission = Extract<Permission, "read_only" | "ask" | "auto">;
 
 const SECURITY: GuidedPermission[] = ["read_only", "ask", "auto"];
@@ -368,7 +368,7 @@ export function WelcomeFlow(): JSX.Element {
                       <div class="flex items-center gap-3">
                         <Icon
                           name={
-                            status.agent === "claude"
+                            status.agent === "claude" || status.agent === "claude-api"
                               ? "vendor-claude"
                               : status.agent === "codex"
                                 ? "vendor-openai"

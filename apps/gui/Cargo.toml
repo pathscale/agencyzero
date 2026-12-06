@@ -23,6 +23,7 @@ experimental = ["dep:agent-experimental"]
 # workspace both already take tauri this way, and neither needs that flag.
 webview-runtime = ["tauri/wry"]
 blitz-runtime = [
+    "tauri/custom-protocol",
     "dep:blitz-control-protocol",
     "dep:blitz-dom",
     "dep:blitz-script",
@@ -95,6 +96,7 @@ futures = "0.3"
 nagoya = { version = "^0.1", features = ["reactor", "std"] }
 backon = { version = "1.6.0", default-features = false }
 libc = "0.2"
+getrandom = "0.4"
 dirs = "6"
 uuid = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }

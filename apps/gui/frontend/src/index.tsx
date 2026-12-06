@@ -1,4 +1,5 @@
 /* @refresh reload */
+import "./lib/ekojitDomCompat";
 import "./index.css";
 import { enablePopmotion } from "@pathscale/ui/motion";
 import { render } from "@solidjs/web";

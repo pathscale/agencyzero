@@ -137,3 +137,40 @@ incremental = true
 # inert: it is a git source in the manifest, which is what stops this workspace
 # from being publishable and what put a second usvg in the graph when a
 # dependent asked for a range it did not cover.
+
+# Local engine checkout for testing; remove once ekojit is published to vip.
+[patch.vip]
+ps-blitz-script-ekojit = { path = "../ekojit/crates/blitz-script-ekojit" }
+ekojit = { path = "../ekojit/crates/ekojit" }
+ekojit-cage = { path = "../ekojit/crates/ekojit-cage" }
+ekojit-ir = { path = "../ekojit/crates/ekojit-ir" }
+ekojit-native = { path = "../ekojit/crates/ekojit-native" }
+ekojit-protocol = { path = "../ekojit/crates/ekojit-protocol" }
+ekojit-runtime = { path = "../ekojit/crates/ekojit-runtime" }
+ekojit-typed = { path = "../ekojit/crates/ekojit-typed" }
+ps-codegen = { path = "../ps-codegen" }
+
+[patch.crates-io]
+ps-blitz-debug-control = { path = "../ps-blitz/packages/blitz-debug-control" }
+ps-blitz-dom-api = { path = "../ps-blitz/packages/blitz-dom-api" }
+ps-blitz-dom = { path = "../ps-blitz/packages/blitz-dom" }
+ps-blitz-html = { path = "../ps-blitz/packages/blitz-html" }
+ps-blitz-net = { path = "../ps-blitz/packages/blitz-net" }
+ps-blitz-paint = { path = "../ps-blitz/packages/blitz-paint" }
+ps-blitz-platform-api = { path = "../ps-blitz/packages/blitz-platform-api" }
+ps-blitz-script = { path = "../ps-blitz/packages/blitz-script" }
+ps-blitz-shell = { path = "../ps-blitz/packages/blitz-shell" }
+ps-blitz-traits = { path = "../ps-blitz/packages/blitz-traits" }
+ps-blitz = { path = "../ps-blitz/packages/blitz" }
+ps-debug-timer = { path = "../ps-blitz/packages/debug_timer" }
+ps-stylo-taffy = { path = "../ps-blitz/packages/stylo_taffy" }
+ps-accesskit-xplat = { path = "../ps-blitz/packages/accesskit_xplat" }
+dom-abi = { path = "../ps-blitz/packages/dom-abi" }
+ps-object = { path = "../ps-object-rs" }
+ps-anyrender-vello = { path = "../ps-anyrender/crates/anyrender_vello" }
+ps-anyrender = { path = "../ps-anyrender/crates/anyrender" }
+ps-wgpu-context = { path = "../ps-anyrender/crates/wgpu_context" }
+ps-vello = { path = "../ps-vello/vello" }
+ps-vello-encoding = { path = "../ps-vello/vello_encoding" }
+ps-vello-shaders = { path = "../ps-vello/vello_shaders" }
+agent-abstraction = { path = "../RustAgentAbstraction" }

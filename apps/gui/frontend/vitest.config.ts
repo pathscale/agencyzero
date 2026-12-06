@@ -8,7 +8,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   plugins: [
     /*
-     * `hot` is keyed off an explicit flag, not `NODE_ENV`.
+     * `refresh` is keyed off an explicit flag, not `NODE_ENV`.
      *
      * The suite has to run with `NODE_ENV=production`, because that is the
      * only thing that stops `@solidjs/signals` resolving its dev build, and
@@ -23,7 +23,7 @@ export default defineConfig({
      * same breath, which is what made the earlier attempt report "no tests":
      * the transform stopped compiling JSX.
      */
-    solidPlugin({ hot: process.env.AZ_TEST_HOT === "1" }),
+    solidPlugin({ refresh: process.env.AZ_TEST_HOT === "1" }),
     /*
      * Run the Solid that ships, not the dev build.
      *

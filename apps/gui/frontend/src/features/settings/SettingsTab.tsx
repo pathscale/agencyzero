@@ -91,6 +91,7 @@ const SOURCE_LABELS = {
  */
 const AGENT_USE = {
   claude: "available to projects and Task Manager",
+  "claude-api": "available to projects and Task Manager",
   codex: "available to projects and Task Manager",
   grok: "available to projects and Task Manager",
   copilot: "ready for later project support",
@@ -172,6 +173,12 @@ const SearchScope = createContext<{
  * this machine. Changes save as you make them; there is no Save button because
  * there is nothing to batch.
  */
+// Module scope, like `updateCheckGeneration` below: Settings trees are rebuilt
+// on search and on return, and a round trip that finishes after the rebuild was
+// dropped by the disposed-pane guard, leaving the status text at 0.
+const [agentCheckGeneration, setAgentCheckGeneration] = createSignal(0);
+const [modelRefreshGeneration, setModelRefreshGeneration] = createSignal(0);
+
 export function SettingsTab(): JSX.Element {
   beginSettingsMount();
   const { state, actions, isLive, effortsFor, permissionsFor } = useWorkspace();
@@ -191,8 +198,6 @@ export function SettingsTab(): JSX.Element {
   >(null);
   const [proxyNote, setProxyNote] = createSignal("");
   const [proxyRefreshGeneration, setProxyRefreshGeneration] = createSignal(0);
-  const [agentCheckGeneration, setAgentCheckGeneration] = createSignal(0);
-  const [modelRefreshGeneration, setModelRefreshGeneration] = createSignal(0);
   const [modelRefreshError, setModelRefreshError] = createSignal("");
   const [agentCheckError, setAgentCheckError] = createSignal("");
   const alive = whileMounted();
@@ -230,16 +235,21 @@ export function SettingsTab(): JSX.Element {
     setAgentCheckError("");
     void actions
       .recheckAgents()
-      .then(alive(() => setAgentCheckGeneration((generation) => generation + 1)))
-      .catch(alive((cause) => setAgentCheckError(describeError(cause))));
+      .catch(alive((cause) => setAgentCheckError(describeError(cause))))
+      // The generation counts finished round trips, failed ones included: the
+      // error is shown beside it. Bumping only on success left the counter
+      // frozen whenever the store write after the backend answer threw.
+      // Not gated by `alive`: the counters live at module scope so a pane
+      // that remounted mid round trip still shows the finished call.
+      .finally(() => setAgentCheckGeneration((generation) => generation + 1));
   };
 
   const refreshModels = (): void => {
     setModelRefreshError("");
     void actions
       .refreshModels()
-      .then(alive(() => setModelRefreshGeneration((generation) => generation + 1)))
-      .catch(alive((cause) => setModelRefreshError(describeError(cause))));
+      .catch(alive((cause) => setModelRefreshError(describeError(cause))))
+      .finally(() => setModelRefreshGeneration((generation) => generation + 1));
   };
 
   // Settings needs one current snapshot when it opens. Later changes arrive
@@ -428,7 +438,7 @@ export function SettingsTab(): JSX.Element {
 
   /** Every selected provider model is eligible to watch a run. */
   const moderatorModels = () =>
-    (["claude", "codex", "copilot", "grok"] as const).flatMap((agent) =>
+    (["claude", "claude-api", "codex", "copilot", "grok"] as const).flatMap((agent) =>
       enabledModels(agent).map((model) => ({
         value: `${agent}:${model.id}`,
         label: `${AGENT_LABELS[agent]} · ${model.name}`,
@@ -919,7 +929,10 @@ export function SettingsTab(): JSX.Element {
                 options={state.agents
                   .filter(
                     (agent) =>
-                      agent.agent === "claude" || agent.agent === "codex" || agent.agent === "grok",
+                      agent.agent === "claude" ||
+                      agent.agent === "claude-api" ||
+                      agent.agent === "codex" ||
+                      agent.agent === "grok",
                   )
                   .map((agent) => ({ value: agent.agent, label: AGENT_LABELS[agent.agent] }))}
                 onChange={selectDefaultAgent}
@@ -1084,6 +1097,7 @@ export function SettingsTab(): JSX.Element {
                   .filter(
                     (status) =>
                       status.agent === "claude" ||
+                      status.agent === "claude-api" ||
                       status.agent === "codex" ||
                       status.agent === "grok",
                   )

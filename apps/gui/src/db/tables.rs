@@ -298,7 +298,9 @@ impl Tables {
     /// then erase the evidence that they had ever disagreed. An unreadable
     /// store is the case with the most to lose, and it was the case with no
     /// error path at all.
-    pub async fn peek_fingerprint(dir: &std::path::Path) -> worktable::eyre::Result<Option<String>> {
+    pub async fn peek_fingerprint(
+        dir: &std::path::Path,
+    ) -> worktable::eyre::Result<Option<String>> {
         let config = DiskConfig::new_with_table_name(
             dir.to_string_lossy().into_owned(),
             KvWorkTable::name_snake_case(),

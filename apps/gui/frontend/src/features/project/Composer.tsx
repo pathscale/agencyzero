@@ -5,7 +5,7 @@ import { Button } from "~/components/Button";
 import { Icon } from "~/components/Icon";
 import { PillMenu } from "~/components/PillMenu";
 import { chooseAttachmentPaths } from "~/lib/attachments";
-import { AGENT_LABELS, PERMISSION_ORDER, permissionLabel } from "~/lib/labels";
+import { AGENT_LABELS, isClaudeAgent, PERMISSION_ORDER, permissionLabel } from "~/lib/labels";
 import { whileMounted } from "~/lib/live";
 import { describeError } from "~/lib/log";
 import {
@@ -298,7 +298,7 @@ export function Composer(props: ComposerProps): JSX.Element {
     (estimateAgent() !== props.contextAgent || estimateModel() !== props.contextModel);
   const isEffortSwitch = () =>
     !isContextSwitch() &&
-    props.agent === "claude" &&
+    isClaudeAgent(props.agent) &&
     (props.contextTokens ?? 0) > 0 &&
     props.effort !== lastSentEffort();
   const isColdContext = () => isContextSwitch() || isEffortSwitch();
@@ -337,7 +337,7 @@ export function Composer(props: ComposerProps): JSX.Element {
       estimateModel(),
       draft(),
       props.contextTokens ?? 0,
-      assumedOutputTokensForEffort(props.effort, props.agent === "claude" && props.extraThinking),
+      assumedOutputTokensForEffort(props.effort, isClaudeAgent(props.agent) && props.extraThinking),
       isColdContext(),
     );
   });
@@ -1501,17 +1501,17 @@ export function Composer(props: ComposerProps): JSX.Element {
                 id={`${props.id}-extra-thinking`}
                 type="button"
                 onClick={() => props.onExtraThinkingChange?.(!props.extraThinking)}
-                disabled={props.agent !== "claude"}
-                aria-pressed={props.agent === "claude" && props.extraThinking ? "true" : "false"}
+                disabled={!isClaudeAgent(props.agent)}
+                aria-pressed={isClaudeAgent(props.agent) && props.extraThinking ? "true" : "false"}
                 title={
-                  props.agent === "claude"
+                  isClaudeAgent(props.agent)
                     ? tx(
                         "Extra Thinking: let the model reason before it answers. Off disables thinking for this tab's runs.",
                       )
                     : tx("Extra Thinking applies to Claude only.")
                 }
                 class={`flex h-[24px] items-center gap-1.5 rounded-full border px-2.5 font-medium text-ui-caption transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                  props.agent === "claude" && props.extraThinking
+                  isClaudeAgent(props.agent) && props.extraThinking
                     ? "border-primary/35 bg-az-chip text-primary"
                     : "border-az-hairline-strong text-az-body hover:text-base-content"
                 }`}

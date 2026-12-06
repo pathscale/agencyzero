@@ -42,7 +42,7 @@ impl From<Model> for ModelDto {
 /// explicit id here lets a project stay on 4.8 even after the alias moves.
 fn model_dtos(agent: Agent, models: Vec<Model>) -> Vec<ModelDto> {
     let mut models: Vec<ModelDto> = models.into_iter().map(ModelDto::from).collect();
-    if agent == Agent::Claude && !models.iter().any(|model| model.id == "claude-opus-4-8") {
+    if agent.is_claude() && !models.iter().any(|model| model.id == "claude-opus-4-8") {
         let at = models
             .iter()
             .position(|model| model.id == "claude-opus-5")

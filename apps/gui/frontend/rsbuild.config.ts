@@ -4,6 +4,7 @@ import { pluginSolid } from "@rsbuild/plugin-solid";
 import ForkTsCheckerWebpackPlugin from "fork-ts-checker-webpack-plugin";
 import { resolve } from "node:path";
 import { pluginSolidLayoutsApplication } from "rsbuild-plugin-solid-layouts";
+import { pluginEkojitDomCompat } from "./scripts/rsbuild-ekojit-dom-plugin";
 
 const localUiDist = process.env.AZ_UI_DIST;
 const localUiRoot = localUiDist ? resolve(localUiDist, "../..") : undefined;
@@ -44,6 +45,7 @@ export default defineConfig({
     }),
     pluginBabel({ include: /\.(?:jsx|tsx|ts)$/ }),
     pluginSolid({ solidPresetOptions: { moduleName: "@solidjs/web" } }),
+    pluginEkojitDomCompat(),
   ],
   resolve: {
     alias: {

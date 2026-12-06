@@ -5,7 +5,6 @@ import { Button } from "~/components/Button";
 import { Icon } from "~/components/Icon";
 import { duration } from "~/lib/format";
 import { AGENT_LABELS } from "~/lib/labels";
-import { whileMounted } from "~/lib/live";
 import { tx } from "~/stores/i18n";
 import { useWorkspace } from "~/stores/workspace";
 import type {
@@ -65,28 +64,36 @@ function cacheWrites(reported: number, estimated: number): string {
  * permanent database work. Everything is drawn with plain divs and inline
  * bars, no chart library.
  */
+// Module scope: opening Analytics from another tab can build, dispose and
+// rebuild this pane within one switch, and a load started by the discarded
+// instance was dropped by the disposed-pane guard while the surviving instance
+// skipped its own load because a per-instance flag said one was in flight.
+// Both left the heading-less "Loading usage" fallback up. The in-flight flag is
+// plain, not reactive, so no instance can observe a stale `true`.
+const [data, setData] = createSignal<UsageAnalytics | null>(null);
+const [refreshing, setRefreshing] = createSignal(false);
+const [refreshGeneration, setRefreshGeneration] = createSignal(0);
+let inFlight = 0;
+
 export function AnalyticsTab(): JSX.Element {
   const { actions } = useWorkspace();
-  const [data, setData] = createSignal<UsageAnalytics | null>(null);
-  const [refreshing, setRefreshing] = createSignal(false);
-  const [refreshGeneration, setRefreshGeneration] = createSignal(0);
   const [activeTab, setActiveTab] = createSignal<AnalyticsTabKey>("value");
-  const alive = whileMounted();
 
   const refresh = async (): Promise<void> => {
-    if (refreshing()) return;
+    inFlight += 1;
     setRefreshing(true);
     try {
       const next = await actions.getUsageAnalytics();
-      alive(setData)(next);
-      alive(() => setRefreshGeneration((generation) => generation + 1))();
+      setData(next);
+      setRefreshGeneration((generation) => generation + 1);
     } finally {
-      alive(setRefreshing)(false);
+      inFlight -= 1;
+      if (inFlight === 0) setRefreshing(false);
     }
   };
 
   onSettled(() => {
-    void refresh().catch(alive(() => setData(null)));
+    void refresh().catch(() => {});
   });
 
   return (
@@ -224,15 +231,24 @@ function ItemBreakdown(props: { items: UsageItem[] }): JSX.Element {
 
 /** Outcome-per-dollar comparison using durable completions, not visible rows. */
 function AgentValue(props: { agents: UsageAgentValue[] }): JSX.Element {
+  // The heading always paints: it is the Analytics surface marker, and an
+  // empty ledger must read as "no data", not as a surface that never opened.
   return (
-    <Show when={props.agents.length > 0}>
-      <div class="rounded-xl border border-az-hairline bg-base-100 px-4 py-3.5">
-        <div class="flex items-baseline justify-between gap-3">
-          <h2 class="font-medium text-az-title text-ui-label-lg">{tx("Outcome per dollar")}</h2>
-          <span class="text-az-muted text-ui-caption-sm">
-            {tx("captured completions and attributed turns only")}
-          </span>
-        </div>
+    <div class="rounded-xl border border-az-hairline bg-base-100 px-4 py-3.5">
+      <div class="flex items-baseline justify-between gap-3">
+        <h2 class="font-medium text-az-title text-ui-label-lg">{tx("Outcome per dollar")}</h2>
+        <span class="text-az-muted text-ui-caption-sm">
+          {tx("captured completions and attributed turns only")}
+        </span>
+      </div>
+      <Show
+        when={props.agents.length > 0}
+        fallback={
+          <div class="py-8 text-center text-az-muted text-ui-detail">
+            {tx("No item-linked runs yet")}
+          </div>
+        }
+      >
         <div class="mt-3 grid gap-2 sm:grid-cols-2">
           <For each={props.agents}>
             {(agent) => (
@@ -259,8 +275,8 @@ function AgentValue(props: { agents: UsageAgentValue[] }): JSX.Element {
             )}
           </For>
         </div>
-      </div>
-    </Show>
+      </Show>
+    </div>
   );
 }
 

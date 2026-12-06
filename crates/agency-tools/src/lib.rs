@@ -625,7 +625,10 @@ fn provider_session_key(key: &str) -> Option<(&str, &str)> {
 ///
 /// # Errors
 /// Returns WorkTable's read error when the key/value scan fails.
-pub fn list_sessions(kv: &KvWorkTable, project: Option<&str>) -> worktable::eyre::Result<Vec<SessionOut>> {
+pub fn list_sessions(
+    kv: &KvWorkTable,
+    project: Option<&str>,
+) -> worktable::eyre::Result<Vec<SessionOut>> {
     let mut rows: Vec<SessionOut> = kv
         .select_all()
         .execute()?
@@ -797,7 +800,10 @@ pub fn list_messages(
 ///
 /// # Errors
 /// Propagates WorkTable's own error when the scan fails.
-pub fn search_items(table: &ProjectItemWorkTable, query: &str) -> worktable::eyre::Result<Vec<ItemOut>> {
+pub fn search_items(
+    table: &ProjectItemWorkTable,
+    query: &str,
+) -> worktable::eyre::Result<Vec<ItemOut>> {
     let needle = query.to_lowercase();
     let mut rows = table.select_all().execute()?;
     rows.retain(|row| row.title.to_lowercase().contains(&needle));

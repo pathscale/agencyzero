@@ -80,17 +80,14 @@ fn epoch_to_iso(seconds: i64) -> Option<String> {
 }
 
 /// Ask one agent, having first asked whether it can answer.
-fn from_proxy(provider: ProviderAccountUsage) -> Result<AgentQuota, String> {
+fn from_proxy(provider: ProviderAccountUsage) -> Result<Option<AgentQuota>, String> {
     let agent = match provider.provider.as_str() {
         "claude" => Agent::Claude,
+        "claude-api" => Agent::ClaudeApi,
         "codex" => Agent::Codex,
         "copilot" => Agent::Copilot,
         "grok" => Agent::Grok,
-        other => {
-            return Err(format!(
-                "AgencyProxy reported unknown quota provider: {other}"
-            ));
-        }
+        _ => return Ok(None),
     };
     let mut quota = AgentQuota {
         agent,
@@ -104,16 +101,18 @@ fn from_proxy(provider: ProviderAccountUsage) -> Result<AgentQuota, String> {
 
     if !provider.supported {
         quota.detail = match agent {
-            Agent::Claude => "Claude reports quota only during a run, as a rate limit. \
+            Agent::Claude | Agent::ClaudeApi => {
+                "Claude reports quota only during a run, as a rate limit. \
                               Its usage percentages are not on the wire."
-                .into(),
+                    .into()
+            }
             Agent::Grok => "Grok's weekly allowance is `_x.ai/billing` \
                               creditUsagePercent, piggybacked on a send at \
                               most once a minute."
                 .into(),
             _ => "This agent does not report account-wide usage.".into(),
         };
-        return Ok(quota);
+        return Ok(Some(quota));
     }
 
     match provider.usage {
@@ -149,7 +148,7 @@ fn from_proxy(provider: ProviderAccountUsage) -> Result<AgentQuota, String> {
         }
     }
 
-    Ok(quota)
+    Ok(Some(quota))
 }
 
 /// Where every agent's account stands, for the window-wide usage readout.
@@ -160,7 +159,7 @@ pub async fn list_quota(state: State<'_, AppState>) -> Result<QuotaReport, Strin
         .account_usage()
         .await?
         .into_iter()
-        .map(from_proxy)
+        .filter_map(|provider| from_proxy(provider).transpose())
         .collect::<Result<Vec<_>, _>>()?;
     Ok(QuotaReport {
         agents,
@@ -182,7 +181,8 @@ mod tests {
             usage: None,
             error: None,
         })
-        .expect("known provider maps");
+        .expect("known provider maps")
+        .expect("known provider present");
 
         assert!(!quota.supported, "Claude does not report account usage");
         assert!(quota.windows.is_empty());

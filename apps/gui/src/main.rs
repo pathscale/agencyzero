@@ -188,14 +188,57 @@ fn decompress_blitz_asset(
 }
 
 #[cfg(feature = "blitz-runtime")]
+enum PendingScrollOp {
+    ScrollIntoView(String),
+    SetScrollTop { selector: String, top: f64 },
+}
+
+#[cfg(feature = "blitz-runtime")]
 struct AgencyBlitzDocument {
     document: blitz_script_ekojit::EkojitDocument,
     poll_hooks: Vec<izumo::DocumentPollHook>,
     window_waker: Option<std::task::Waker>,
+    budget_failure_logged: bool,
+    logged_runtime_error_seq: u64,
+    logged_console_seq: u64,
+    scroll_ops: std::rc::Rc<std::cell::RefCell<Vec<PendingScrollOp>>>,
+    scroll_heights: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f64>>>,
 }
 
 #[cfg(feature = "blitz-runtime")]
 impl AgencyBlitzDocument {
+    fn drain_script_diagnostics(&mut self) {
+        for entry in self.document.runtime_errors() {
+            if entry.sequence > self.logged_runtime_error_seq {
+                self.logged_runtime_error_seq = entry.sequence;
+                crate::log!(
+                    crate::log::Level::Error,
+                    "webview",
+                    "native runtime error #{}: {} {}",
+                    entry.sequence,
+                    entry.message,
+                    entry.stack
+                );
+            }
+        }
+        for entry in self.document.console_entries() {
+            if entry.sequence > self.logged_console_seq {
+                self.logged_console_seq = entry.sequence;
+                if entry.message.contains("REACTIVITY_HALTED")
+                    || entry.message.contains("izumo event listener failed")
+                {
+                    crate::log!(
+                        crate::log::Level::Error,
+                        "webview",
+                        "native console error #{}: {}",
+                        entry.sequence,
+                        entry.message
+                    );
+                }
+            }
+        }
+    }
+
     fn run_poll_hooks(&mut self, context: Option<&std::task::Context<'_>>) -> bool {
         let mut hooks = std::mem::take(&mut self.poll_hooks);
         let mut work = false;
@@ -205,6 +248,84 @@ impl AgencyBlitzDocument {
         hooks.append(&mut self.poll_hooks);
         self.poll_hooks = hooks;
         work
+    }
+
+    fn refresh_scroll_heights(&mut self) {
+        let mut map = std::collections::HashMap::new();
+        {
+            let doc = blitz_dom::Document::inner(&self.document);
+            if let Ok(nodes) = doc.query_selector_all("[data-az-scroll-id]") {
+                let scale = doc.viewport().scale_f64();
+                for node_id in nodes {
+                    let Some(node) = doc.get_node(node_id) else {
+                        continue;
+                    };
+                    let Some(el) = node.element_data() else {
+                        continue;
+                    };
+                    let Some(sid) = el
+                        .attrs()
+                        .iter()
+                        .find(|attr| &*attr.name.local == "data-az-scroll-id")
+                        .map(|attr| &*attr.value)
+                    else {
+                        continue;
+                    };
+                    let layout = node.final_layout();
+                    let client_h = (f64::from(layout.size.height)
+                        - f64::from(layout.border.top)
+                        - f64::from(layout.border.bottom))
+                        / scale.max(1.0);
+                    let max_scroll = f64::from(layout.scroll_height()) / scale.max(1.0);
+                    map.insert(
+                        format!("[data-az-scroll-id=\"{sid}\"]"),
+                        (client_h + max_scroll).ceil(),
+                    );
+                }
+            }
+        }
+        *self.scroll_heights.borrow_mut() = map;
+    }
+
+    fn apply_pending_scroll_ops(&mut self) -> bool {
+        let ops: Vec<PendingScrollOp> = self.scroll_ops.borrow_mut().drain(..).collect();
+        if ops.is_empty() {
+            return false;
+        }
+        self.document.resolve_native_layout();
+        let mut changed = false;
+        for op in ops {
+            match op {
+                PendingScrollOp::ScrollIntoView(selector) => {
+                    if let Ok(Some(node_id)) = self.document.query_selector(&selector) {
+                        blitz_dom::Document::inner_mut(&mut self.document).scroll_to_node(node_id);
+                        changed = true;
+                    }
+                }
+                PendingScrollOp::SetScrollTop { selector, top } => {
+                    if let Ok(Some(node_id)) = self.document.query_selector(&selector) {
+                        let mut doc = blitz_dom::Document::inner_mut(&mut self.document);
+                        let cur = doc.get_node(node_id).map(|n| n.scroll_offset().y).unwrap_or(0.0);
+                        doc.scroll_node_by(node_id, 0.0, cur - top, |_| {});
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    #[cfg(unix)]
+    fn refresh_for_inspection(&mut self) {
+        if let Some(waker) = self.window_waker.clone() {
+            let cx = std::task::Context::from_waker(&waker);
+            let _ = blitz_dom::Document::poll(self, Some(cx));
+        } else {
+            let _ = blitz_dom::Document::poll_for_settle(self, None, true);
+        }
+        self.apply_pending_scroll_ops();
+        self.document.resolve_native_layout();
+        self.refresh_scroll_heights();
     }
 }
 
@@ -219,18 +340,69 @@ impl blitz_dom::Document for AgencyBlitzDocument {
     }
 
     fn handle_ui_event(&mut self, event: blitz_traits::events::UiEvent) {
-        blitz_dom::Document::handle_ui_event(&mut self.document, event)
+        let is_wheel = matches!(event, blitz_traits::events::UiEvent::Wheel(_));
+        blitz_dom::Document::handle_ui_event(&mut self.document, event);
+        if is_wheel {
+            self.document.resolve_native_layout();
+            self.refresh_scroll_heights();
+            if let Err(error) = self.document.eval_source(Arc::new(blitz_script_ekojit::PageSource {
+                text: Arc::from("if (globalThis.__azFlushScroll) globalThis.__azFlushScroll();"),
+                url: Arc::from("agencyzero:wheel-scroll"),
+            })) {
+                crate::log!(
+                    crate::log::Level::Error,
+                    "webview",
+                    "host eval failed: {error} (source: wheel-scroll)"
+                );
+            }
+        }
     }
 
     fn poll(&mut self, context: Option<std::task::Context<'_>>) -> bool {
+        if let Some(failure) = self.document.native_budget_failure() {
+            if !self.budget_failure_logged {
+                self.budget_failure_logged = true;
+                crate::log!(
+                    crate::log::Level::Error,
+                    "webview",
+                    "native script realm terminated: {failure:?}"
+                );
+                blitz_dom::Document::freeze(&mut self.document);
+            }
+            return false;
+        }
         if let Some(context) = &context {
             self.window_waker = Some(context.waker().clone());
+            let mut work = self.apply_pending_scroll_ops();
+            work |= self.run_poll_hooks(Some(context));
+            work |= blitz_dom::Document::poll(
+                &mut self.document,
+                Some(std::task::Context::from_waker(context.waker())),
+            );
+            work |= self.apply_pending_scroll_ops();
+            self.drain_script_diagnostics();
+            self.refresh_scroll_heights();
+            work
+        } else {
+            // Bottom-up DOM construction queues script-candidate checks per inserted
+            // subtree, while EkojitDocument steps 256 candidate checks per poll versus
+            // 4,096 microtasks. Stepping up to 16 slices aligns the two budgets without
+            // masking a genuine synchronous loop past MAX_SETTLE_POLLS.
+            let mut work = self.apply_pending_scroll_ops();
+            for _ in 0..16 {
+                if !blitz_dom::Document::poll_for_settle(&mut self.document, None, false) {
+                    break;
+                }
+                work = true;
+            }
+            work |= self.apply_pending_scroll_ops();
+            self.drain_script_diagnostics();
+            self.refresh_scroll_heights();
+            if work && let Some(waker) = &self.window_waker {
+                waker.wake_by_ref();
+            }
+            work
         }
-        let mut work = blitz_dom::Document::poll(&mut self.document, context.as_ref().map(|cx| {
-            std::task::Context::from_waker(cx.waker())
-        }));
-        work |= self.run_poll_hooks(context.as_ref());
-        work
     }
 
     fn poll_for_settle(
@@ -238,12 +410,18 @@ impl blitz_dom::Document for AgencyBlitzDocument {
         context: Option<std::task::Context<'_>>,
         run_timers: bool,
     ) -> bool {
-        let mut work = blitz_dom::Document::poll_for_settle(
+        let mut work = self.apply_pending_scroll_ops();
+        work |= blitz_dom::Document::poll_for_settle(
             &mut self.document,
-            context.as_ref().map(|cx| std::task::Context::from_waker(cx.waker())),
+            context
+                .as_ref()
+                .map(|cx| std::task::Context::from_waker(cx.waker())),
             run_timers,
         );
         work |= self.run_poll_hooks(context.as_ref());
+        work |= self.apply_pending_scroll_ops();
+        self.drain_script_diagnostics();
+        self.refresh_scroll_heights();
         work
     }
 
@@ -292,7 +470,22 @@ impl blitz_control_protocol::ControlScriptBackend for AgencyBlitzDocument {
         event: blitz_traits::events::UiEvent,
         node: blitz_dom::NodeId,
     ) {
+        let is_wheel = matches!(event, blitz_traits::events::UiEvent::Wheel(_));
         self.document.handle_ui_event_to_node(event, node);
+        if is_wheel {
+            self.document.resolve_native_layout();
+            self.refresh_scroll_heights();
+            if let Err(error) = self.document.eval_source(Arc::new(blitz_script_ekojit::PageSource {
+                text: Arc::from("if (globalThis.__azFlushScroll) globalThis.__azFlushScroll();"),
+                url: Arc::from("agencyzero:wheel-scroll"),
+            })) {
+                crate::log!(
+                    crate::log::Level::Error,
+                    "webview",
+                    "host eval failed: {error} (source: wheel-scroll)"
+                );
+            }
+        }
     }
 }
 
@@ -312,15 +505,29 @@ fn agency_document_mut(document: &mut dyn blitz_dom::Document) -> Option<&mut Ag
 #[cfg(feature = "blitz-runtime")]
 impl izumo::DocumentHost for AgencyDocumentHost {
     fn current_url(&self, document: &dyn blitz_dom::Document) -> Option<url::Url> {
-        Some(blitz_dom::Document::inner(agency_document(document)?).url().clone())
+        Some(
+            blitz_dom::Document::inner(agency_document(document)?)
+                .url()
+                .clone(),
+        )
     }
 
     fn eval(&self, document: &mut dyn blitz_dom::Document, source: &str) {
         if let Some(doc) = agency_document_mut(document) {
-            let _ = doc.document.eval_source(Arc::new(blitz_script_ekojit::PageSource {
-                text: Arc::from(source),
-                url: Arc::from("agencyzero:eval"),
-            }));
+            if let Err(error) = doc
+                .document
+                .eval_source(Arc::new(blitz_script_ekojit::PageSource {
+                    text: Arc::from(source),
+                    url: Arc::from("agencyzero:eval"),
+                }))
+            {
+                let head: String = source.chars().take(120).collect();
+                crate::log!(
+                    crate::log::Level::Error,
+                    "webview",
+                    "host eval failed: {error} (source: {head})"
+                );
+            }
         }
     }
 
@@ -360,12 +567,18 @@ impl izumo::DocumentHost for AgencyDocumentHost {
                 realm.set_state("agencyzero.ipc", std::rc::Rc::new(IpcHandler(handler)))?;
                 realm.register_intrinsic("__azIpcPostMessage", 1, ipc_post_message)
             });
-            let _ = doc.document.eval_source(Arc::new(blitz_script_ekojit::PageSource {
+            if let Err(error) = doc.document.eval_source(Arc::new(blitz_script_ekojit::PageSource {
                 text: Arc::from(
                     "globalThis.ipc = { postMessage: function(msg) { __azIpcPostMessage(String(msg)); } };",
                 ),
                 url: Arc::from("agencyzero:ipc-install"),
-            }));
+            })) {
+                crate::log!(
+                    crate::log::Level::Error,
+                    "webview",
+                    "host eval failed: {error} (source: ipc-install)"
+                );
+            }
         }
     }
 
@@ -397,11 +610,22 @@ impl izumo::DocumentHost for AgencyDocumentHost {
         request: blitz_control_protocol::AgentControlRequest,
     ) -> blitz_control_protocol::DebugResponse {
         match agency_document_mut(document) {
-            Some(doc) => control.agent(doc, request),
-            None => blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError {
-                code: "unsupportedDocument".into(),
-                message: "document is not owned by AgencyZero".into(),
-            }),
+            Some(doc) => {
+                if matches!(
+                    request,
+                    blitz_control_protocol::AgentControlRequest::Inspect { .. }
+                        | blitz_control_protocol::AgentControlRequest::Condense { .. }
+                ) {
+                    doc.refresh_for_inspection();
+                }
+                control.agent(doc, request)
+            }
+            None => {
+                blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError {
+                    code: "unsupportedDocument".into(),
+                    message: "document is not owned by AgencyZero".into(),
+                })
+            }
         }
     }
 
@@ -413,11 +637,16 @@ impl izumo::DocumentHost for AgencyDocumentHost {
         request: blitz_control_protocol::DiagnosticsRequest,
     ) -> blitz_control_protocol::DebugResponse {
         match agency_document_mut(document) {
-            Some(doc) => blitz_diagnostics::run(doc, control, request),
-            None => blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError {
-                code: "unsupportedDocument".into(),
-                message: "document is not owned by AgencyZero".into(),
-            }),
+            Some(doc) => {
+                doc.refresh_for_inspection();
+                blitz_diagnostics::run(doc, control, request)
+            }
+            None => {
+                blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError {
+                    code: "unsupportedDocument".into(),
+                    message: "document is not owned by AgencyZero".into(),
+                })
+            }
         }
     }
 
@@ -441,12 +670,17 @@ impl izumo::DocumentHost for AgencyDocumentHost {
             };
         };
         let stream = |entries: Vec<blitz_script::DiagnosticEntry>, after| {
-            let entries = entries.into_iter()
+            let entries = entries
+                .into_iter()
                 .filter(|entry| entry.sequence > after)
                 .take(limit.clamp(1, 1000))
                 .collect::<Vec<_>>();
             let next_sequence = entries.last().map_or(after, |entry| entry.sequence);
-            blitz_script::DiagnosticStreamBatch { entries, lost: 0, next_sequence }
+            blitz_script::DiagnosticStreamBatch {
+                entries,
+                lost: 0,
+                next_sequence,
+            }
         };
         blitz_script::DiagnosticBatch {
             console: stream(doc.document.console_entries(), console_after),
@@ -467,11 +701,448 @@ fn create_blitz_document(url: &str) -> Result<izumo::ApplicationDocument, String
         Arc::from(html),
         config,
         blitz_script_ekojit::NativePageDefect::None,
-    ).map_err(|error| error.to_string())?;
+    )
+    .map_err(|error| error.to_string())?;
     document
         .set_initial_script_budget(std::time::Duration::from_secs(60))
         .map_err(|error| format!("could not set initial script budget: {error}"))?;
+    fn random_bytes(
+        _realm: &mut blitz_script_ekojit::embedder::RealmHost<'_>,
+        args: &[blitz_script_ekojit::embedder::HostValue],
+    ) -> Result<
+        blitz_script_ekojit::embedder::HostValue,
+        blitz_script_ekojit::embedder::NativeFailure,
+    > {
+        let Some(blitz_script_ekojit::embedder::HostValue::Number(length)) = args.first() else {
+            return Err(blitz_script_ekojit::embedder::NativeFailure::Refused(
+                "EKO_HOST: byte length required".into(),
+            ));
+        };
+        if !length.is_finite() || *length < 0.0 || *length > 65536.0 || length.fract() != 0.0 {
+            return Err(blitz_script_ekojit::embedder::NativeFailure::Refused(
+                "EKO_HOST: random byte length must be an integer in 0..=65536".into(),
+            ));
+        }
+        let mut bytes = vec![0u8; *length as usize];
+        getrandom::fill(&mut bytes).map_err(|error| {
+            blitz_script_ekojit::embedder::NativeFailure::Refused(format!(
+                "EKO_HOST: OS random generator failed: {error}"
+            ))
+        })?;
+        Ok(blitz_script_ekojit::embedder::HostValue::Bytes(bytes))
+    }
+    fn write_clipboard(
+        _realm: &mut blitz_script_ekojit::embedder::RealmHost<'_>,
+        args: &[blitz_script_ekojit::embedder::HostValue],
+    ) -> Result<
+        blitz_script_ekojit::embedder::HostValue,
+        blitz_script_ekojit::embedder::NativeFailure,
+    > {
+        let text = match args.first() {
+            Some(blitz_script_ekojit::embedder::HostValue::Utf16(units)) => {
+                String::from_utf16_lossy(units)
+            }
+            _ => String::new(),
+        };
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("AZ_QA_WORKSPACE_ROOT").is_none()
+            && let Ok(mut child) = std::process::Command::new("/usr/bin/pbcopy")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = text;
+        Ok(blitz_script_ekojit::embedder::HostValue::Undefined)
+    }
+    let scroll_ops: std::rc::Rc<std::cell::RefCell<Vec<PendingScrollOp>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let scroll_heights: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f64>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
+    fn retained_count(
+        realm: &mut blitz_script_ekojit::embedder::RealmHost<'_>,
+        _args: &[blitz_script_ekojit::embedder::HostValue],
+    ) -> Result<
+        blitz_script_ekojit::embedder::HostValue,
+        blitz_script_ekojit::embedder::NativeFailure,
+    > {
+        Ok(blitz_script_ekojit::embedder::HostValue::Number(
+            realm.realm_retained_count() as f64,
+        ))
+    }
+    fn get_scroll_height(
+        realm: &mut blitz_script_ekojit::embedder::RealmHost<'_>,
+        args: &[blitz_script_ekojit::embedder::HostValue],
+    ) -> Result<
+        blitz_script_ekojit::embedder::HostValue,
+        blitz_script_ekojit::embedder::NativeFailure,
+    > {
+        let selector = match args.first() {
+            Some(blitz_script_ekojit::embedder::HostValue::Utf16(units)) => {
+                String::from_utf16_lossy(units)
+            }
+            _ => return Ok(blitz_script_ekojit::embedder::HostValue::Number(0.0)),
+        };
+        let value = realm
+            .state::<std::cell::RefCell<std::collections::HashMap<String, f64>>>(
+                "agencyzero.scroll_heights",
+            )
+            .and_then(|heights| heights.borrow().get(&selector).copied())
+            .unwrap_or(0.0);
+        Ok(blitz_script_ekojit::embedder::HostValue::Number(value))
+    }
+    fn queue_scroll_into_view(
+        realm: &mut blitz_script_ekojit::embedder::RealmHost<'_>,
+        args: &[blitz_script_ekojit::embedder::HostValue],
+    ) -> Result<
+        blitz_script_ekojit::embedder::HostValue,
+        blitz_script_ekojit::embedder::NativeFailure,
+    > {
+        let selector = match args.first() {
+            Some(blitz_script_ekojit::embedder::HostValue::Utf16(units)) => {
+                String::from_utf16_lossy(units)
+            }
+            _ => return Ok(blitz_script_ekojit::embedder::HostValue::Undefined),
+        };
+        if let Some(ops) = realm.state::<std::cell::RefCell<Vec<PendingScrollOp>>>("agencyzero.scroll_ops")
+        {
+            ops.borrow_mut().push(PendingScrollOp::ScrollIntoView(selector));
+        }
+        Ok(blitz_script_ekojit::embedder::HostValue::Undefined)
+    }
+    fn queue_set_scroll_top(
+        realm: &mut blitz_script_ekojit::embedder::RealmHost<'_>,
+        args: &[blitz_script_ekojit::embedder::HostValue],
+    ) -> Result<
+        blitz_script_ekojit::embedder::HostValue,
+        blitz_script_ekojit::embedder::NativeFailure,
+    > {
+        let selector = match args.first() {
+            Some(blitz_script_ekojit::embedder::HostValue::Utf16(units)) => {
+                String::from_utf16_lossy(units)
+            }
+            _ => return Ok(blitz_script_ekojit::embedder::HostValue::Undefined),
+        };
+        let top = match args.get(1) {
+            Some(blitz_script_ekojit::embedder::HostValue::Number(value))
+                if value.is_finite() =>
+            {
+                *value
+            }
+            _ => 0.0,
+        };
+        if let Some(ops) = realm.state::<std::cell::RefCell<Vec<PendingScrollOp>>>("agencyzero.scroll_ops")
+        {
+            ops.borrow_mut().push(PendingScrollOp::SetScrollTop { selector, top });
+        }
+        Ok(blitz_script_ekojit::embedder::HostValue::Undefined)
+    }
+    document
+        .with_realm_host(|realm| {
+            realm.set_state("agencyzero.scroll_ops", scroll_ops.clone())?;
+            realm.set_state("agencyzero.scroll_heights", scroll_heights.clone())?;
+            realm.register_intrinsic("__azRandomBytes", 1, random_bytes)?;
+            realm.register_intrinsic("__azWriteClipboard", 1, write_clipboard)?;
+            realm.register_intrinsic("__azScrollIntoView", 1, queue_scroll_into_view)?;
+            realm.register_intrinsic("__azSetScrollTop", 2, queue_set_scroll_top)?;
+            realm.register_intrinsic("__azGetScrollHeight", 1, get_scroll_height)?;
+            realm.register_intrinsic("__azRetainedCount", 0, retained_count)
+        })
+        .map_err(|error| format!("could not register host intrinsics: {error:?}"))?;
     let prelude = r#"
+        if (!globalThis.navigator) {
+          globalThis.navigator = {
+            userAgent: "AgencyZero/Blitz",
+            clipboard: {
+              writeText(text) {
+                __azWriteClipboard(String(text ?? ""));
+                return globalThis.Promise.resolve();
+              },
+            },
+          };
+        } else if (!globalThis.navigator.clipboard) {
+          globalThis.navigator.clipboard = {
+            writeText(text) {
+              __azWriteClipboard(String(text ?? ""));
+              return globalThis.Promise.resolve();
+            },
+          };
+        }
+        if (!globalThis.crypto) {
+          globalThis.crypto = {
+            getRandomValues(view) {
+              if (!ArrayBuffer.isView(view) || view instanceof DataView) {
+                throw new TypeError("crypto.getRandomValues requires an integer TypedArray");
+              }
+              if (
+                (typeof Float32Array === "function" && view instanceof Float32Array) ||
+                (typeof Float64Array === "function" && view instanceof Float64Array) ||
+                (typeof Float16Array === "function" && view instanceof Float16Array)
+              ) {
+                throw new TypeError("crypto.getRandomValues requires an integer TypedArray");
+              }
+              if (view.byteLength > 65536) {
+                throw new DOMException("crypto.getRandomValues quota exceeded", "QuotaExceededError");
+              }
+              const bytes = __azRandomBytes(view.byteLength);
+              new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(bytes);
+              return view;
+            },
+            randomUUID() {
+              const b = __azRandomBytes(16);
+              b[6] = (b[6] & 0x0f) | 0x40;
+              b[8] = (b[8] & 0x3f) | 0x80;
+              const h = Array.from(b, x => x.toString(16).padStart(2, "0"));
+              return `${h[0]}${h[1]}${h[2]}${h[3]}-${h[4]}${h[5]}-${h[6]}${h[7]}-${h[8]}${h[9]}-${h[10]}${h[11]}${h[12]}${h[13]}${h[14]}${h[15]}`;
+            },
+          };
+        }
+        (() => {
+          const pending = [];
+          let flushing = false;
+          const schedule = callback => {
+            pending.push(callback);
+            if (!flushing) {
+              flushing = true;
+              queueMicrotask(flush);
+            }
+          };
+          const flush = () => {
+            try {
+              let ran = 0;
+              while (pending.length > 0 && ran < 256) {
+                const next = pending.shift();
+                ran += 1;
+                next();
+              }
+            } finally {
+              if (pending.length > 0) {
+                queueMicrotask(flush);
+              } else {
+                flushing = false;
+              }
+            }
+          };
+          function noop() {}
+          function root(p) {
+            while (p._s === 3) p = p._v;
+            return p;
+          }
+          function settle(p, state, val) {
+            p._s = state;
+            p._v = val;
+            const list = p._r;
+            p._r = null;
+            if (list) {
+              for (let i = 0; i < list.length; i++) handle(p, list[i]);
+            }
+          }
+          function resolve(p, val) {
+            if (val === p) {
+              settle(p, 2, new TypeError("Chaining cycle detected for promise"));
+              return;
+            }
+            if (val instanceof AzPromise) {
+              const target = root(val);
+              if (target === p) {
+                settle(p, 2, new TypeError("Chaining cycle detected for promise"));
+                return;
+              }
+              p._s = 3;
+              p._v = target;
+              if (p._r) {
+                const list = p._r;
+                p._r = null;
+                for (let i = 0; i < list.length; i++) handle(target, list[i]);
+              }
+              return;
+            }
+            if (val !== null && (typeof val === "object" || typeof val === "function")) {
+              let then;
+              try {
+                then = val.then;
+              } catch (err) {
+                settle(p, 2, err);
+                return;
+              }
+              if (typeof then === "function") {
+                schedule(() => {
+                  let done = false;
+                  try {
+                    then.call(
+                      val,
+                      y => { if (!done) { done = true; resolve(p, y); } },
+                      r => { if (!done) { done = true; settle(p, 2, r); } }
+                    );
+                  } catch (err) {
+                    if (!done) { done = true; settle(p, 2, err); }
+                  }
+                });
+                return;
+              }
+            }
+            settle(p, 1, val);
+          }
+          function handle(p, reaction) {
+            p = root(p);
+            if (p._s === 0) {
+              if (!p._r) p._r = [reaction];
+              else p._r.push(reaction);
+              return;
+            }
+            schedule(() => {
+              const cb = p._s === 1 ? reaction.f : reaction.r;
+              if (cb === null) {
+                if (p._s === 1) resolve(reaction.c, p._v);
+                else settle(reaction.c, 2, p._v);
+                return;
+              }
+              try {
+                resolve(reaction.c, cb(p._v));
+              } catch (err) {
+                settle(reaction.c, 2, err);
+              }
+            });
+          }
+          class AzPromise {
+            constructor(executor) {
+              if (typeof executor !== "function") {
+                throw new TypeError("Promise resolver is not a function");
+              }
+              this._s = 0;
+              this._v = undefined;
+              this._r = null;
+              if (executor === noop) return;
+              let done = false;
+              try {
+                executor(
+                  val => { if (!done) { done = true; resolve(this, val); } },
+                  err => { if (!done) { done = true; settle(this, 2, err); } }
+                );
+              } catch (err) {
+                if (!done) { done = true; settle(this, 2, err); }
+              }
+            }
+            then(onFulfilled, onRejected) {
+              const child = new AzPromise(noop);
+              handle(this, {
+                f: typeof onFulfilled === "function" ? onFulfilled : null,
+                r: typeof onRejected === "function" ? onRejected : null,
+                c: child,
+              });
+              return child;
+            }
+            catch(onRejected) {
+              return this.then(undefined, onRejected);
+            }
+            finally(onFinally) {
+              if (typeof onFinally !== "function") return this.then(onFinally, onFinally);
+              return this.then(
+                v => AzPromise.resolve(onFinally()).then(() => v),
+                e => AzPromise.resolve(onFinally()).then(() => { throw e; })
+              );
+            }
+            static resolve(val) {
+              if (val instanceof AzPromise) return val;
+              const p = new AzPromise(noop);
+              resolve(p, val);
+              return p;
+            }
+            static reject(reason) {
+              const p = new AzPromise(noop);
+              settle(p, 2, reason);
+              return p;
+            }
+            static withResolvers() {
+              let res, rej;
+              const promise = new AzPromise((resolveFn, rejectFn) => { res = resolveFn; rej = rejectFn; });
+              return { promise, resolve: res, reject: rej };
+            }
+            static all(iterable) {
+              return new AzPromise((resolveFn, rejectFn) => {
+                const items = Array.from(iterable);
+                const len = items.length;
+                if (len === 0) { resolveFn([]); return; }
+                const out = new Array(len);
+                let rem = len;
+                for (let i = 0; i < len; i++) {
+                  AzPromise.resolve(items[i]).then(v => {
+                    out[i] = v;
+                    if (--rem === 0) resolveFn(out);
+                  }, rejectFn);
+                }
+              });
+            }
+            static allSettled(iterable) {
+              return new AzPromise(resolveFn => {
+                const items = Array.from(iterable);
+                const len = items.length;
+                if (len === 0) { resolveFn([]); return; }
+                const out = new Array(len);
+                let rem = len;
+                for (let i = 0; i < len; i++) {
+                  AzPromise.resolve(items[i]).then(
+                    value => { out[i] = { status: "fulfilled", value }; if (--rem === 0) resolveFn(out); },
+                    reason => { out[i] = { status: "rejected", reason }; if (--rem === 0) resolveFn(out); }
+                  );
+                }
+              });
+            }
+            static race(iterable) {
+              return new AzPromise((resolveFn, rejectFn) => {
+                for (const item of Array.from(iterable)) {
+                  AzPromise.resolve(item).then(resolveFn, rejectFn);
+                }
+              });
+            }
+            static any(iterable) {
+              return new AzPromise((resolveFn, rejectFn) => {
+                const items = Array.from(iterable);
+                const len = items.length;
+                if (len === 0) { rejectFn(new AggregateError([], "All promises were rejected")); return; }
+                const errs = new Array(len);
+                let rem = len;
+                for (let i = 0; i < len; i++) {
+                  AzPromise.resolve(items[i]).then(resolveFn, e => {
+                    errs[i] = e;
+                    if (--rem === 0) rejectFn(new AggregateError(errs, "All promises were rejected"));
+                  });
+                }
+              });
+            }
+          }
+          globalThis.Promise = AzPromise;
+        })();
+        (() => {
+          const timers = new Map();
+          let nextRafId = 1;
+          globalThis.requestAnimationFrame = callback => {
+            if (typeof callback !== "function") {
+              throw new TypeError("requestAnimationFrame requires a callback function");
+            }
+            const id = nextRafId++;
+            const handle = setTimeout(() => {
+              timers.delete(id);
+              callback(globalThis.performance ? globalThis.performance.now() : Date.now());
+            }, 16);
+            timers.set(id, handle);
+            return id;
+          };
+          globalThis.cancelAnimationFrame = id => {
+            const handle = timers.get(id);
+            if (handle !== undefined) {
+              timers.delete(id);
+              clearTimeout(handle);
+            }
+          };
+        })();
         if (!globalThis.setInterval) {
           const intervals = new Map(); let nextInterval = 1;
           globalThis.setInterval = (callback, delay, ...args) => {
@@ -488,8 +1159,8 @@ fn create_blitz_document(url: &str) -> Result<izumo::ApplicationDocument, String
         globalThis.clearInterval = globalThis.clearInterval || globalThis.clearTimeout;
         globalThis.requestIdleCallback = globalThis.requestIdleCallback || (callback => setTimeout(() => callback({didTimeout:false,timeRemaining:()=>0}), 1));
         globalThis.cancelIdleCallback = globalThis.cancelIdleCallback || globalThis.clearTimeout;
-        globalThis.ResizeObserver = globalThis.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
-        globalThis.IntersectionObserver = globalThis.IntersectionObserver || class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+        globalThis.ResizeObserver = class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
+        globalThis.IntersectionObserver = class IntersectionObserver { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
         globalThis.PerformanceObserver = globalThis.PerformanceObserver || class { observe() {} disconnect() {} takeRecords() { return []; } };
         globalThis.performance = globalThis.performance || (() => { const t0 = Date.now(); return { timeOrigin: t0, now: () => Date.now() - t0, mark: () => {}, measure: () => {}, getEntries: () => [], getEntriesByType: () => [], getEntriesByName: () => [], clearMarks: () => {}, clearMeasures: () => {} }; })();
         globalThis.CSS = globalThis.CSS || {}; globalThis.CSS.supports = globalThis.CSS.supports || (() => false);
@@ -508,7 +1179,16 @@ fn create_blitz_document(url: &str) -> Result<izumo::ApplicationDocument, String
         .map_err(|error| format!("could not evaluate compatibility prelude: {error}"))?;
     document.set_script_fetcher(EmbeddedBlitzScriptFetcher);
     Ok(izumo::ApplicationDocument::new(
-        Box::new(AgencyBlitzDocument { document, poll_hooks: Vec::new(), window_waker: None }),
+        Box::new(AgencyBlitzDocument {
+            document,
+            poll_hooks: Vec::new(),
+            window_waker: None,
+            budget_failure_logged: false,
+            logged_runtime_error_seq: 0,
+            logged_console_seq: 0,
+            scroll_ops,
+            scroll_heights,
+        }),
         Arc::new(AgencyDocumentHost),
     ))
 }
@@ -1324,7 +2004,12 @@ const BUILD: BuildInfo = BuildInfo {
 /// that decide whether a rendering fix is present, so they go in the log where
 /// they are read without asking the app anything.
 fn resolved_highlights() -> String {
-    let wanted = ["ps-blitz-script", "ps-blitz-script-ekojit", "izumo", "@pathscale/ui"];
+    let wanted = [
+        "ps-blitz-script",
+        "ps-blitz-script-ekojit",
+        "izumo",
+        "@pathscale/ui",
+    ];
     // `cargo tree` marks a crate it has already expanded with a trailing
     // `(*)`, so every package appears twice. Same version, no extra
     // information, and it makes the line read as though the graph were
@@ -2074,7 +2759,11 @@ async fn set_owner_settings(
     let object = patch
         .as_object()
         .ok_or_else(|| "owner settings patch must be an object".to_string())?;
-    if object.is_empty() || object.keys().any(|key| !OWNER_FIELDS.contains(&key.as_str())) {
+    if object.is_empty()
+        || object
+            .keys()
+            .any(|key| !OWNER_FIELDS.contains(&key.as_str()))
+    {
         return Err("owner settings patch contains an unsupported field".to_string());
     }
     apply_settings_patch(patch, &state).await

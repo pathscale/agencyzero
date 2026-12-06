@@ -475,51 +475,57 @@ impl Default for GlobalSettings {
             locale: "en".into(),
             workspace_root: String::new(),
             agent_proxy_binary: String::new(),
-            models: BTreeMap::from([
-                (
-                    "claude".to_string(),
-                    // The `[1m]` variants are the only way to get a 1M context
-                    // window; without them here the picker offers 200k and
-                    // nothing else.
-                    //
-                    // `claude-opus-5` earns its place for the opposite reason.
-                    // Opus 5 is the one 5-series model that is *not* 1M
-                    // natively: it defaults to 200k and takes the suffix to
-                    // widen. The moving `opus` alias does not stand in for it,
-                    // because an alias is whatever the account resolves it to,
-                    // and agent-abstraction verified that `--model opus`
-                    // reported `claude-opus-4-8` on the release where the
-                    // notes already called Opus 5 the default Opus.
-                    //
-                    // So without the pinned id listed, every way to reach Opus
-                    // 5 went through `opus[1m]`, and Opus 5 at 200k could not
-                    // be selected at all.
-                    sel(
-                        &[
-                            "default",
-                            "opus",
+            models: {
+                let mut models = BTreeMap::from([
+                    (
+                        "claude".to_string(),
+                        // The `[1m]` variants are the only way to get a 1M context
+                        // window; without them here the picker offers 200k and
+                        // nothing else.
+                        //
+                        // `claude-opus-5` earns its place for the opposite reason.
+                        // Opus 5 is the one 5-series model that is *not* 1M
+                        // natively: it defaults to 200k and takes the suffix to
+                        // widen. The moving `opus` alias does not stand in for it,
+                        // because an alias is whatever the account resolves it to,
+                        // and agent-abstraction verified that `--model opus`
+                        // reported `claude-opus-4-8` on the release where the
+                        // notes already called Opus 5 the default Opus.
+                        //
+                        // So without the pinned id listed, every way to reach Opus
+                        // 5 went through `opus[1m]`, and Opus 5 at 200k could not
+                        // be selected at all.
+                        sel(
+                            &[
+                                "default",
+                                "opus",
+                                "sonnet",
+                                "haiku",
+                                "claude-opus-5",
+                                "opus[1m]",
+                                "sonnet[1m]",
+                            ],
                             "sonnet",
-                            "haiku",
-                            "claude-opus-5",
-                            "opus[1m]",
-                            "sonnet[1m]",
-                        ],
-                        "sonnet",
+                        ),
                     ),
-                ),
-                (
-                    "codex".to_string(),
-                    sel(
-                        &["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
-                        "gpt-5.6-sol",
+                    (
+                        "codex".to_string(),
+                        sel(
+                            &["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+                            "gpt-5.6-sol",
+                        ),
                     ),
-                ),
-                ("copilot".to_string(), sel(&["auto"], "auto")),
-                (
-                    "grok".to_string(),
-                    sel(&["grok-4.6", "grok-4.5"], "grok-4.6"),
-                ),
-            ]),
+                    ("copilot".to_string(), sel(&["auto"], "auto")),
+                    (
+                        "grok".to_string(),
+                        sel(&["grok-4.6", "grok-4.5"], "grok-4.6"),
+                    ),
+                ]);
+                // Claude API starts from the same catalogue as subscription Claude.
+                let claude_api = models["claude"].clone();
+                models.insert("claude-api".to_string(), claude_api);
+                models
+            },
             default_permission: "read_only".into(),
             default_effort: "high".into(),
             moderator: Moderator::default(),
@@ -638,7 +644,7 @@ pub fn normalize(settings: &mut GlobalSettings) {
         // when the 1M variant is already enabled. Turning a model off is a
         // real choice, and someone who has never had this id cannot have
         // turned it off.
-        if agent == "claude"
+        if (agent == "claude" || agent == "claude-api")
             && selection.enabled.iter().any(|model| model == "opus[1m]")
             && !selection
                 .enabled
@@ -648,7 +654,10 @@ pub fn normalize(settings: &mut GlobalSettings) {
             selection.enabled.push("claude-opus-5".to_string());
         }
     }
-    if !matches!(settings.default_agent.as_str(), "claude" | "codex" | "grok") {
+    if !matches!(
+        settings.default_agent.as_str(),
+        "claude" | "claude-api" | "codex" | "grok"
+    ) {
         settings.default_agent = defaults.default_agent;
     }
     if !valid_permission(&settings.default_permission) {
@@ -716,7 +725,7 @@ pub fn normalize(settings: &mut GlobalSettings) {
 /// agent because different providers may expose the same model id and the
 /// moderator picker now spans every configured provider.
 fn normalize_moderator_model(settings: &mut GlobalSettings) {
-    const AGENTS: [&str; 4] = ["claude", "codex", "copilot", "grok"];
+    const AGENTS: [&str; 5] = ["claude", "claude-api", "codex", "copilot", "grok"];
 
     let configured = settings.moderator.model.clone();
     let canonical = if let Some((agent, model)) = configured.split_once(':') {
@@ -742,11 +751,12 @@ fn normalize_moderator_model(settings: &mut GlobalSettings) {
     }
 
     let prior_agent = configured.split_once(':').map(|(agent, _)| agent);
-    let mut candidates = Vec::with_capacity(5);
+    let mut candidates = Vec::with_capacity(6);
     for agent in [
         prior_agent,
         Some(settings.default_agent.as_str()),
         Some("claude"),
+        Some("claude-api"),
         Some("codex"),
         Some("copilot"),
     ]

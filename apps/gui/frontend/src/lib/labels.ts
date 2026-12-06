@@ -42,6 +42,7 @@ export const PERMISSION_ORDER: Permission[] = [
 
 export const AGENT_LABELS: Record<Agent, string> = {
   claude: "Claude",
+  "claude-api": "Claude API",
   codex: "Codex",
   copilot: "Copilot",
   grok: "Grok",
@@ -178,4 +179,9 @@ export function nextStatus(status: ProjectStatus): ProjectStatus {
  */
 export function taskLabel(task: RunningTask | TaskLogEntry): string {
   return task.label;
+}
+
+/** Both Claude providers run the same CLI and share its behaviours. */
+export function isClaudeAgent(agent: Agent): boolean {
+  return agent === "claude" || agent === "claude-api";
 }

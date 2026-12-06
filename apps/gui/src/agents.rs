@@ -16,7 +16,13 @@ use std::path::{Path, PathBuf};
 pub const KEY: &str = "agents";
 
 /// Every agent this build can drive.
-pub const AGENTS: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::Copilot, Agent::Grok];
+pub const AGENTS: [Agent; 5] = [
+    Agent::Claude,
+    Agent::ClaudeApi,
+    Agent::Codex,
+    Agent::Copilot,
+    Agent::Grok,
+];
 
 /// Add conventional GUI-invisible agent executable directories to `PATH`.
 ///
@@ -148,15 +154,17 @@ pub async fn detect_all(
         .probe_providers()
         .await?
         .into_iter()
-        .map(status_from_proxy)
-        .collect::<Result<Vec<_>, _>>()?;
+        .filter_map(status_from_proxy)
+        .collect();
     for agent in AGENTS {
         if statuses.iter().any(|status| status.agent == agent) {
             continue;
         }
-        statuses.push(status_from_proxy(ProviderStatus {
+        if let Some(status) = status_from_proxy(ProviderStatus {
             provider: match agent {
                 Agent::Claude => "claude",
+                Agent::ClaudeApi => "claude-api",
+                Agent::Gemini => "gemini",
                 Agent::Codex => "codex",
                 Agent::Copilot => "copilot",
                 Agent::Grok => "grok",
@@ -171,18 +179,21 @@ pub async fn detect_all(
             account: None,
             plan: None,
             login_hint: String::new(),
-        })?);
+        }) {
+            statuses.push(status);
+        }
     }
     Ok(statuses)
 }
 
-fn status_from_proxy(status: ProviderStatus) -> Result<AgentStatusDto, String> {
+fn status_from_proxy(status: ProviderStatus) -> Option<AgentStatusDto> {
     let agent = match status.provider.as_str() {
         "claude" => Agent::Claude,
+        "claude-api" => Agent::ClaudeApi,
         "codex" => Agent::Codex,
         "copilot" => Agent::Copilot,
         "grok" => Agent::Grok,
-        other => return Err(format!("AgencyProxy reported an unknown provider: {other}")),
+        _ => return None,
     };
     let checked_at = chrono::Utc::now().to_rfc3339();
     let caps = describe_caps(agent);
@@ -190,7 +201,7 @@ fn status_from_proxy(status: ProviderStatus) -> Result<AgentStatusDto, String> {
     let min_version = crate::models::verified_against(agent);
 
     if !status.installed {
-        return Ok(AgentStatusDto {
+        return Some(AgentStatusDto {
             agent,
             state: "missing".into(),
             version: None,
@@ -212,7 +223,7 @@ fn status_from_proxy(status: ProviderStatus) -> Result<AgentStatusDto, String> {
     } else {
         "connected"
     };
-    Ok(AgentStatusDto {
+    Some(AgentStatusDto {
         agent,
         state: state.into(),
         version: status.version,

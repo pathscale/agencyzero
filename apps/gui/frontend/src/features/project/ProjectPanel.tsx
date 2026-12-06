@@ -63,7 +63,7 @@ export function itemPage<T>(items: readonly T[], limit: number): T[] {
  * you switch tabs.
  */
 export function ProjectPanel(props: { project: Project; agent: Agent }): JSX.Element {
-  const { state, actions, itemsFor, openItemCount, runningFor } = useWorkspace();
+  const { state, actions, itemsFor, forkForItem, openItemCount, runningFor } = useWorkspace();
 
   // One typed load for the whole panel. Leaf controls render this shared
   // snapshot and perform mutations; none owns a mount-time backend request.
@@ -113,8 +113,7 @@ export function ProjectPanel(props: { project: Project; agent: Agent }): JSX.Ele
   const panelItems = createMemo(() => {
     const visible = itemsFor(props.project.id);
     const archivedForkAnchors = (state.items[props.project.id] ?? []).filter(
-      (item) =>
-        item.archived && state.projects.some((project) => project.forkedFrom?.itemId === item.id),
+      (item) => item.archived && forkForItem(item.id) !== undefined,
     );
     const reveal = state.itemReveal?.id;
     const archived = reveal
@@ -1083,7 +1082,7 @@ function ApprovalRules(props: { projectId: string }): JSX.Element {
 }
 
 function ItemList(props: { projectId: string; items: ProjectItem[] }): JSX.Element {
-  const { state, actions } = useWorkspace();
+  const { state, actions, forkForItem } = useWorkspace();
   const [adding, setAdding] = createSignal(false);
   const [title, setTitle] = createSignal("");
   const [lastCreatedId, setLastCreatedId] = createSignal<string | null>(null);
@@ -1103,8 +1102,7 @@ function ItemList(props: { projectId: string; items: ProjectItem[] }): JSX.Eleme
     saved: string;
   } | null>(null);
   const [savingDescriptionId, setSavingDescriptionId] = createSignal<string | null>(null);
-  const forkFor = (itemId: string) =>
-    state.projects.find((project) => project.forkedFrom?.itemId === itemId);
+  const forkFor = forkForItem;
   /**
    * The pull request a shipped row names, when this project has one by that
    * number. The item stores the number alone, deliberately: it is the match

@@ -93,9 +93,14 @@ export function HomeTab(): JSX.Element {
 
   const pinned = createMemo(() => ordered().filter((project) => project.pinned));
 
-  const recent = createMemo(() =>
-    [...ordered()].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
-  );
+  const recent = createMemo(() => {
+    const decorated = ordered().map((project) => ({
+      project,
+      time: project.lastActivityAt,
+    }));
+    decorated.sort((a, b) => (b.time === a.time ? 0 : b.time < a.time ? -1 : 1));
+    return decorated.map((entry) => entry.project);
+  });
 
   /*
    * `createFlexGrid` rather than a limit signal and a slice, twice over. The
@@ -929,7 +934,7 @@ function GroupItemRow(props: {
   descriptionOpen: boolean;
   onDescriptionItemChange: (itemId: string | null) => void;
 }): JSX.Element {
-  const { state, actions } = useWorkspace();
+  const { actions, forkForItem } = useWorkspace();
   const [editing, setEditing] = createSignal(false);
   const [title, setTitle] = createSignal("");
   const [descriptionDraft, setDescriptionDraft] = createSignal<{
@@ -942,7 +947,7 @@ function GroupItemRow(props: {
   const [forkAnchor, setForkAnchor] = createSignal<ModalAnchor | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [active, setActive] = createSignal(false);
-  const fork = () => state.projects.find((project) => project.forkedFrom?.itemId === props.item.id);
+  const fork = createMemo(() => forkForItem(props.item.id));
 
   const save = async (): Promise<void> => {
     const value = title().trim();
@@ -1349,40 +1354,47 @@ function ProjectGroup(props: {
   descriptionItemId: string | null;
   onDescriptionItemChange: (itemId: string | null) => void;
 }): JSX.Element {
-  const { state, actions, itemsFor } = useWorkspace();
+  const { state, actions, itemsFor, forkForItem } = useWorkspace();
 
   const [confirming, setConfirming] = createSignal(false);
   const [isDeleting, setIsDeleting] = createSignal(false);
 
   /**
-   * The row is removed by the `project:deleted` event, not here, so a delete the
-   * backend refused leaves the project on screen rather than vanishing it
-   * optimistically and lying about what is stored.
+   * The row is purged here as soon as the backend confirms, and again by the
+   * `project:deleted` event (purgeProject is idempotent). Relying on the event
+   * alone left a stale row bound to an already-deleted id when the event did
+   * not repaint, so every later click hit `NotFound`. A refused delete still
+   * leaves the project on screen. `NotFound` means the project is already gone,
+   * so that row is purged too instead of lingering.
    */
   const remove = async (): Promise<void> => {
+    // Capture the id now: the click must act on the row it was made on.
+    const projectId = props.project.id;
     setIsDeleting(true);
     try {
-      await actions.deleteProject(props.project.id);
+      await actions.deleteProject(projectId);
+      actions.purgeProject(projectId);
     } catch (cause) {
-      log.error(`could not delete ${props.project.id}: ${describeError(cause)}`);
+      const message = describeError(cause);
+      log.error(`could not delete ${projectId}: ${message}`);
+      if (/not\s*_?found/i.test(message)) actions.purgeProject(projectId);
       setConfirming(false);
     } finally {
       setIsDeleting(false);
     }
   };
 
-  const items = () => {
+  const items = createMemo(() => {
     const visible = itemsFor(props.project.id);
     const archivedForkAnchors = (state.items[props.project.id] ?? []).filter(
-      (item) =>
-        item.archived && state.projects.some((project) => project.forkedFrom?.itemId === item.id),
+      (item) => item.archived && forkForItem(item.id) !== undefined,
     );
     const combined = [...visible, ...archivedForkAnchors];
     if (prefs.homeSortBy === "turns") {
       return combined.sort((left, right) => left.order - right.order);
     }
     return sortItems(combined, prefs.homeSortBy, prefs.homeSortDirection);
-  };
+  });
   const itemGrid = createFlexGrid({ rows: items, pageSize: HOME_ITEM_PAGE_SIZE });
   const openCount = () =>
     items().filter((item) => item.status !== "finished" && item.status !== "canceled").length;

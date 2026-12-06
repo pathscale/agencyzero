@@ -20,9 +20,9 @@ use std::fs;
 #[cfg(not(test))]
 use std::fs::OpenOptions;
 use std::io::Read;
-use std::sync::Arc;
 #[cfg(not(test))]
 use std::io::Write;
+use std::sync::Arc;
 #[cfg(not(test))]
 use std::time::{SystemTime, UNIX_EPOCH};
 // `Manager` brings `get_webview_window`, for the offscreen move below.
@@ -107,9 +107,35 @@ struct PreviewBlitzDocument {
     document: EkojitDocument,
     poll_hooks: Vec<izumo::DocumentPollHook>,
     window_waker: Option<std::task::Waker>,
+    budget_failure_logged: bool,
+    logged_runtime_error_seq: u64,
+    logged_console_seq: u64,
 }
 
 impl PreviewBlitzDocument {
+    fn drain_script_diagnostics(&mut self) {
+        for entry in self.document.runtime_errors() {
+            if entry.sequence > self.logged_runtime_error_seq {
+                self.logged_runtime_error_seq = entry.sequence;
+                eprintln!(
+                    "[blitz-preview] native runtime error #{}: {} {}",
+                    entry.sequence, entry.message, entry.stack
+                );
+            }
+        }
+        for entry in self.document.console_entries() {
+            if entry.sequence > self.logged_console_seq {
+                self.logged_console_seq = entry.sequence;
+                if entry.message.contains("REACTIVITY_HALTED") {
+                    eprintln!(
+                        "[blitz-preview] native console error #{}: {}",
+                        entry.sequence, entry.message
+                    );
+                }
+            }
+        }
+    }
+
     fn execute_scripts(&mut self) {
         let _ = TypedNativeGuest::execute_scripts(&mut self.document);
     }
@@ -122,12 +148,16 @@ impl PreviewBlitzDocument {
     }
 
     fn eval_json(&mut self, source: &str) -> Result<serde_json::Value, String> {
-        self.document.with_embedder_host(|host| host.eval_json(source))
+        self.document
+            .with_embedder_host(|host| host.eval_json(source))
     }
 
     fn external_script_urls(&self) -> Vec<Url> {
         let inner = self.document.inner();
-        inner.query_selector_all("script[src]").unwrap_or_default().into_iter()
+        inner
+            .query_selector_all("script[src]")
+            .unwrap_or_default()
+            .into_iter()
             .filter_map(|id| inner.get_node(id))
             .filter_map(|node| node.element_data())
             .filter_map(|element| element.attr(blitz_dom::LocalName::from("src")))
@@ -138,47 +168,137 @@ impl PreviewBlitzDocument {
     fn run_poll_hooks(&mut self, context: Option<&std::task::Context<'_>>) -> bool {
         let mut hooks = std::mem::take(&mut self.poll_hooks);
         let mut work = false;
-        for hook in &mut hooks { work |= hook(self, context); }
+        for hook in &mut hooks {
+            work |= hook(self, context);
+        }
         hooks.append(&mut self.poll_hooks);
         self.poll_hooks = hooks;
         work
     }
+
+    #[cfg(unix)]
+    fn refresh_for_inspection(&mut self) {
+        if let Some(waker) = self.window_waker.clone() {
+            let cx = std::task::Context::from_waker(&waker);
+            let _ = Document::poll(self, Some(cx));
+        } else {
+            let _ = Document::poll_for_settle(self, None, true);
+        }
+        self.document.resolve_native_layout();
+    }
 }
 
 impl Document for PreviewBlitzDocument {
-    fn inner(&self) -> blitz_dom::DocGuard<'_> { Document::inner(&self.document) }
-    fn inner_mut(&mut self) -> blitz_dom::DocGuardMut<'_> { Document::inner_mut(&mut self.document) }
+    fn inner(&self) -> blitz_dom::DocGuard<'_> {
+        Document::inner(&self.document)
+    }
+    fn inner_mut(&mut self) -> blitz_dom::DocGuardMut<'_> {
+        Document::inner_mut(&mut self.document)
+    }
     fn handle_ui_event(&mut self, event: blitz_traits::events::UiEvent) {
-        Document::handle_ui_event(&mut self.document, event)
+        let is_wheel = matches!(event, blitz_traits::events::UiEvent::Wheel(_));
+        Document::handle_ui_event(&mut self.document, event);
+        if is_wheel {
+            let _ = self.document.eval_source(Arc::new(blitz_script_ekojit::PageSource {
+                text: Arc::from("if (globalThis.__azFlushScroll) globalThis.__azFlushScroll();"),
+                url: Arc::from("agencyzero:wheel-scroll"),
+            }));
+        }
     }
     fn poll(&mut self, context: Option<std::task::Context<'_>>) -> bool {
+        if let Some(failure) = self.document.native_budget_failure() {
+            if !self.budget_failure_logged {
+                self.budget_failure_logged = true;
+                eprintln!("[blitz-preview] native script realm terminated: {failure:?}");
+                Document::freeze(&mut self.document);
+            }
+            return false;
+        }
         if let Some(context) = &context {
             self.window_waker = Some(context.waker().clone());
+            let mut work = self.run_poll_hooks(Some(context));
+            work |= Document::poll(
+                &mut self.document,
+                Some(std::task::Context::from_waker(context.waker())),
+            );
+            self.drain_script_diagnostics();
+            work
+        } else {
+            let mut work = false;
+            for _ in 0..16 {
+                if !Document::poll_for_settle(&mut self.document, None, false) {
+                    break;
+                }
+                work = true;
+            }
+            self.drain_script_diagnostics();
+            if work && let Some(waker) = &self.window_waker {
+                waker.wake_by_ref();
+            }
+            work
         }
-        let mut work = Document::poll(&mut self.document, context.as_ref().map(|cx| std::task::Context::from_waker(cx.waker())));
-        work |= self.run_poll_hooks(context.as_ref()); work
     }
-    fn poll_for_settle(&mut self, context: Option<std::task::Context<'_>>, run_timers: bool) -> bool {
-        let mut work = Document::poll_for_settle(&mut self.document, context.as_ref().map(|cx| std::task::Context::from_waker(cx.waker())), run_timers);
-        work |= self.run_poll_hooks(context.as_ref()); work
+    fn poll_for_settle(
+        &mut self,
+        context: Option<std::task::Context<'_>>,
+        run_timers: bool,
+    ) -> bool {
+        let mut work = Document::poll_for_settle(
+            &mut self.document,
+            context
+                .as_ref()
+                .map(|cx| std::task::Context::from_waker(cx.waker())),
+            run_timers,
+        );
+        work |= self.run_poll_hooks(context.as_ref());
+        self.drain_script_diagnostics();
+        work
     }
-    fn prepare_teardown(&mut self) { Document::prepare_teardown(&mut self.document) }
+    fn prepare_teardown(&mut self) {
+        Document::prepare_teardown(&mut self.document)
+    }
     fn dispose(self: Box<Self>) -> Arc<blitz_dom::release::Teardown> {
-        let Self { document, .. } = *self; Box::new(document).dispose()
+        let Self { document, .. } = *self;
+        Box::new(document).dispose()
     }
-    fn set_page_visible(&mut self, visible: bool) { Document::set_page_visible(&mut self.document, visible) }
-    fn freeze(&mut self) { Document::freeze(&mut self.document) }
-    fn finish_restore(&mut self) { Document::finish_restore(&mut self.document) }
-    fn resume(&mut self) { Document::resume(&mut self.document) }
+    fn set_page_visible(&mut self, visible: bool) {
+        Document::set_page_visible(&mut self.document, visible)
+    }
+    fn freeze(&mut self) {
+        Document::freeze(&mut self.document)
+    }
+    fn finish_restore(&mut self) {
+        Document::finish_restore(&mut self.document)
+    }
+    fn resume(&mut self) {
+        Document::resume(&mut self.document)
+    }
 }
 
 impl blitz_control_protocol::ControlScriptBackend for PreviewBlitzDocument {
-    fn dispatch_dom_event(&mut self, event: blitz_traits::events::DomEvent) { self.document.handle_dom_event(event); }
-    fn handle_pointer_move_to_node(&mut self, event: blitz_traits::events::BlitzPointerEvent, node: blitz_dom::NodeId) {
+    fn dispatch_dom_event(&mut self, event: blitz_traits::events::DomEvent) {
+        self.document.handle_dom_event(event);
+    }
+    fn handle_pointer_move_to_node(
+        &mut self,
+        event: blitz_traits::events::BlitzPointerEvent,
+        node: blitz_dom::NodeId,
+    ) {
         self.document.handle_pointer_move_to_node(event, node);
     }
-    fn handle_ui_event_to_node(&mut self, event: blitz_traits::events::UiEvent, node: blitz_dom::NodeId) {
+    fn handle_ui_event_to_node(
+        &mut self,
+        event: blitz_traits::events::UiEvent,
+        node: blitz_dom::NodeId,
+    ) {
+        let is_wheel = matches!(event, blitz_traits::events::UiEvent::Wheel(_));
         self.document.handle_ui_event_to_node(event, node);
+        if is_wheel {
+            let _ = self.document.eval_source(Arc::new(blitz_script_ekojit::PageSource {
+                text: Arc::from("if (globalThis.__azFlushScroll) globalThis.__azFlushScroll();"),
+                url: Arc::from("agencyzero:wheel-scroll"),
+            }));
+        }
     }
 }
 
@@ -192,12 +312,22 @@ fn preview_document_mut(document: &mut dyn Document) -> Option<&mut PreviewBlitz
 }
 
 impl izumo::DocumentHost for PreviewDocumentHost {
-    fn current_url(&self, document: &dyn Document) -> Option<Url> { Some(preview_document(document)?.inner().url().clone()) }
-    fn eval(&self, document: &mut dyn Document, source: &str) {
-        if let Some(doc) = preview_document_mut(document) { doc.eval(source); }
+    fn current_url(&self, document: &dyn Document) -> Option<Url> {
+        Some(preview_document(document)?.inner().url().clone())
     }
-    fn eval_json(&self, document: &mut dyn Document, source: &str) -> Result<serde_json::Value, String> {
-        preview_document_mut(document).ok_or_else(|| String::from("unsupported preview document"))?.eval_json(source)
+    fn eval(&self, document: &mut dyn Document, source: &str) {
+        if let Some(doc) = preview_document_mut(document) {
+            doc.eval(source);
+        }
+    }
+    fn eval_json(
+        &self,
+        document: &mut dyn Document,
+        source: &str,
+    ) -> Result<serde_json::Value, String> {
+        preview_document_mut(document)
+            .ok_or_else(|| String::from("unsupported preview document"))?
+            .eval_json(source)
     }
     fn set_ipc_handler(&self, document: &mut dyn Document, handler: Box<dyn Fn(String)>) {
         struct IpcHandler(Box<dyn Fn(String)>);
@@ -224,45 +354,425 @@ impl izumo::DocumentHost for PreviewDocumentHost {
         }
     }
     fn add_poll_hook(&self, document: &mut dyn Document, hook: izumo::DocumentPollHook) {
-        if let Some(doc) = preview_document_mut(document) { doc.poll_hooks.push(hook); }
+        if let Some(doc) = preview_document_mut(document) {
+            doc.poll_hooks.push(hook);
+        }
     }
     #[cfg(all(feature = "diagnostics", unix))]
-    fn service_debug_controller(&self, document: &mut dyn Document, controller: &mut blitz_script::DebugController, animation_time: f64) -> bool {
-        let Some(document) = preview_document_mut(document) else { return false; };
+    fn service_debug_controller(
+        &self,
+        document: &mut dyn Document,
+        controller: &mut blitz_script::DebugController,
+        animation_time: f64,
+    ) -> bool {
+        let Some(document) = preview_document_mut(document) else {
+            return false;
+        };
         controller.service_pending_at(document, animation_time);
         true
     }
     #[cfg(unix)]
-    fn agent(&self, document: &mut dyn Document, control: &mut blitz_control_protocol::in_process::DocumentControl, request: blitz_control_protocol::AgentControlRequest) -> blitz_control_protocol::DebugResponse {
+    fn agent(
+        &self,
+        document: &mut dyn Document,
+        control: &mut blitz_control_protocol::in_process::DocumentControl,
+        request: blitz_control_protocol::AgentControlRequest,
+    ) -> blitz_control_protocol::DebugResponse {
         match preview_document_mut(document) {
-            Some(doc) => control.agent(doc, request),
-            None => blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError { code: "unsupportedDocument".into(), message: "document is not owned by the preview".into() }),
+            Some(doc) => {
+                if matches!(
+                    request,
+                    blitz_control_protocol::AgentControlRequest::Inspect { .. }
+                        | blitz_control_protocol::AgentControlRequest::Condense { .. }
+                ) {
+                    doc.refresh_for_inspection();
+                }
+                control.agent(doc, request)
+            }
+            None => {
+                blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError {
+                    code: "unsupportedDocument".into(),
+                    message: "document is not owned by the preview".into(),
+                })
+            }
         }
     }
     #[cfg(all(feature = "diagnostics", unix))]
-    fn diagnostics(&self, document: &mut dyn Document, control: &mut blitz_control_protocol::in_process::DocumentControl, request: blitz_control_protocol::DiagnosticsRequest) -> blitz_control_protocol::DebugResponse {
+    fn diagnostics(
+        &self,
+        document: &mut dyn Document,
+        control: &mut blitz_control_protocol::in_process::DocumentControl,
+        request: blitz_control_protocol::DiagnosticsRequest,
+    ) -> blitz_control_protocol::DebugResponse {
         match preview_document_mut(document) {
-            Some(doc) => blitz_diagnostics::run(doc, control, request),
-            None => blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError { code: "unsupportedDocument".into(), message: "document is not owned by the preview".into() }),
+            Some(doc) => {
+                doc.refresh_for_inspection();
+                blitz_diagnostics::run(doc, control, request)
+            }
+            None => {
+                blitz_control_protocol::DebugResponse::Error(blitz_control_protocol::DebugError {
+                    code: "unsupportedDocument".into(),
+                    message: "document is not owned by the preview".into(),
+                })
+            }
         }
     }
     #[cfg(all(feature = "diagnostics", unix))]
-    fn diagnostic_batch(&self, document: &dyn Document, console_after: u64, errors_after: u64, limit: usize) -> blitz_script::DiagnosticBatch {
-        let empty = |next_sequence| blitz_script::DiagnosticStreamBatch { entries: Vec::new(), lost: 0, next_sequence };
-        let Some(doc) = preview_document(document) else { return blitz_script::DiagnosticBatch { console: empty(console_after), errors: empty(errors_after) }; };
-        let stream = |entries: Vec<blitz_script::DiagnosticEntry>, after| {
-            let entries = entries.into_iter().filter(|entry| entry.sequence > after).take(limit.clamp(1, 1000)).collect::<Vec<_>>();
-            let next_sequence = entries.last().map_or(after, |entry| entry.sequence);
-            blitz_script::DiagnosticStreamBatch { entries, lost: 0, next_sequence }
+    fn diagnostic_batch(
+        &self,
+        document: &dyn Document,
+        console_after: u64,
+        errors_after: u64,
+        limit: usize,
+    ) -> blitz_script::DiagnosticBatch {
+        let empty = |next_sequence| blitz_script::DiagnosticStreamBatch {
+            entries: Vec::new(),
+            lost: 0,
+            next_sequence,
         };
-        blitz_script::DiagnosticBatch { console: stream(doc.document.console_entries(), console_after), errors: stream(doc.document.runtime_errors(), errors_after) }
+        let Some(doc) = preview_document(document) else {
+            return blitz_script::DiagnosticBatch {
+                console: empty(console_after),
+                errors: empty(errors_after),
+            };
+        };
+        let stream = |entries: Vec<blitz_script::DiagnosticEntry>, after| {
+            let entries = entries
+                .into_iter()
+                .filter(|entry| entry.sequence > after)
+                .take(limit.clamp(1, 1000))
+                .collect::<Vec<_>>();
+            let next_sequence = entries.last().map_or(after, |entry| entry.sequence);
+            blitz_script::DiagnosticStreamBatch {
+                entries,
+                lost: 0,
+                next_sequence,
+            }
+        };
+        blitz_script::DiagnosticBatch {
+            console: stream(doc.document.console_entries(), console_after),
+            errors: stream(doc.document.runtime_errors(), errors_after),
+        }
     }
 }
 
 fn initialize_preview_runtime(document: &mut EkojitDocument) -> Result<(), String> {
-    document.set_initial_script_budget(std::time::Duration::from_secs(60))
+    document
+        .set_initial_script_budget(std::time::Duration::from_secs(60))
         .map_err(|error| format!("could not set preview initial script budget: {error}"))?;
+    fn random_bytes(
+        _realm: &mut blitz_script_ekojit::embedder::RealmHost<'_>,
+        args: &[blitz_script_ekojit::embedder::HostValue],
+    ) -> Result<
+        blitz_script_ekojit::embedder::HostValue,
+        blitz_script_ekojit::embedder::NativeFailure,
+    > {
+        let Some(blitz_script_ekojit::embedder::HostValue::Number(length)) = args.first() else {
+            return Err(blitz_script_ekojit::embedder::NativeFailure::Refused(
+                "EKO_HOST: byte length required".into(),
+            ));
+        };
+        if !length.is_finite() || *length < 0.0 || *length > 65536.0 || length.fract() != 0.0 {
+            return Err(blitz_script_ekojit::embedder::NativeFailure::Refused(
+                "EKO_HOST: random byte length must be an integer in 0..=65536".into(),
+            ));
+        }
+        let mut bytes = vec![0u8; *length as usize];
+        getrandom::fill(&mut bytes).map_err(|error| {
+            blitz_script_ekojit::embedder::NativeFailure::Refused(format!(
+                "EKO_HOST: OS random generator failed: {error}"
+            ))
+        })?;
+        Ok(blitz_script_ekojit::embedder::HostValue::Bytes(bytes))
+    }
+    document
+        .with_realm_host(|realm| realm.register_intrinsic("__previewRandomBytes", 1, random_bytes))
+        .map_err(|error| format!("could not register preview crypto intrinsic: {error:?}"))?;
     let prelude = r#"
+        if (!globalThis.navigator) {
+          globalThis.navigator = {
+            userAgent: "AgencyZero/BlitzPreview",
+            clipboard: {
+              writeText(_text) {
+                return globalThis.Promise.resolve();
+              },
+            },
+          };
+        } else if (!globalThis.navigator.clipboard) {
+          globalThis.navigator.clipboard = {
+            writeText(_text) {
+              return globalThis.Promise.resolve();
+            },
+          };
+        }
+        if (!globalThis.crypto) {
+          globalThis.crypto = {
+            getRandomValues(view) {
+              if (!ArrayBuffer.isView(view) || view instanceof DataView) {
+                throw new TypeError("crypto.getRandomValues requires an integer TypedArray");
+              }
+              if (
+                (typeof Float32Array === "function" && view instanceof Float32Array) ||
+                (typeof Float64Array === "function" && view instanceof Float64Array) ||
+                (typeof Float16Array === "function" && view instanceof Float16Array)
+              ) {
+                throw new TypeError("crypto.getRandomValues requires an integer TypedArray");
+              }
+              if (view.byteLength > 65536) {
+                throw new DOMException("crypto.getRandomValues quota exceeded", "QuotaExceededError");
+              }
+              const bytes = __previewRandomBytes(view.byteLength);
+              new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(bytes);
+              return view;
+            },
+            randomUUID() {
+              const b = __previewRandomBytes(16);
+              b[6] = (b[6] & 0x0f) | 0x40;
+              b[8] = (b[8] & 0x3f) | 0x80;
+              const h = Array.from(b, x => x.toString(16).padStart(2, "0"));
+              return `${h[0]}${h[1]}${h[2]}${h[3]}-${h[4]}${h[5]}-${h[6]}${h[7]}-${h[8]}${h[9]}-${h[10]}${h[11]}${h[12]}${h[13]}${h[14]}${h[15]}`;
+            },
+          };
+        }
+        (() => {
+          const pending = [];
+          let flushing = false;
+          const schedule = callback => {
+            pending.push(callback);
+            if (!flushing) {
+              flushing = true;
+              queueMicrotask(flush);
+            }
+          };
+          const flush = () => {
+            try {
+              let ran = 0;
+              while (pending.length > 0 && ran < 256) {
+                const next = pending.shift();
+                ran += 1;
+                next();
+              }
+            } finally {
+              if (pending.length > 0) {
+                queueMicrotask(flush);
+              } else {
+                flushing = false;
+              }
+            }
+          };
+          function noop() {}
+          function root(p) {
+            while (p._s === 3) p = p._v;
+            return p;
+          }
+          function settle(p, state, val) {
+            p._s = state;
+            p._v = val;
+            const list = p._r;
+            p._r = null;
+            if (list) {
+              for (let i = 0; i < list.length; i++) handle(p, list[i]);
+            }
+          }
+          function resolve(p, val) {
+            if (val === p) {
+              settle(p, 2, new TypeError("Chaining cycle detected for promise"));
+              return;
+            }
+            if (val instanceof AzPromise) {
+              const target = root(val);
+              if (target === p) {
+                settle(p, 2, new TypeError("Chaining cycle detected for promise"));
+                return;
+              }
+              p._s = 3;
+              p._v = target;
+              if (p._r) {
+                const list = p._r;
+                p._r = null;
+                for (let i = 0; i < list.length; i++) handle(target, list[i]);
+              }
+              return;
+            }
+            if (val !== null && (typeof val === "object" || typeof val === "function")) {
+              let then;
+              try {
+                then = val.then;
+              } catch (err) {
+                settle(p, 2, err);
+                return;
+              }
+              if (typeof then === "function") {
+                schedule(() => {
+                  let done = false;
+                  try {
+                    then.call(
+                      val,
+                      y => { if (!done) { done = true; resolve(p, y); } },
+                      r => { if (!done) { done = true; settle(p, 2, r); } }
+                    );
+                  } catch (err) {
+                    if (!done) { done = true; settle(p, 2, err); }
+                  }
+                });
+                return;
+              }
+            }
+            settle(p, 1, val);
+          }
+          function handle(p, reaction) {
+            p = root(p);
+            if (p._s === 0) {
+              if (!p._r) p._r = [reaction];
+              else p._r.push(reaction);
+              return;
+            }
+            schedule(() => {
+              const cb = p._s === 1 ? reaction.f : reaction.r;
+              if (cb === null) {
+                if (p._s === 1) resolve(reaction.c, p._v);
+                else settle(reaction.c, 2, p._v);
+                return;
+              }
+              try {
+                resolve(reaction.c, cb(p._v));
+              } catch (err) {
+                settle(reaction.c, 2, err);
+              }
+            });
+          }
+          class AzPromise {
+            constructor(executor) {
+              if (typeof executor !== "function") {
+                throw new TypeError("Promise resolver is not a function");
+              }
+              this._s = 0;
+              this._v = undefined;
+              this._r = null;
+              if (executor === noop) return;
+              let done = false;
+              try {
+                executor(
+                  val => { if (!done) { done = true; resolve(this, val); } },
+                  err => { if (!done) { done = true; settle(this, 2, err); } }
+                );
+              } catch (err) {
+                if (!done) { done = true; settle(this, 2, err); }
+              }
+            }
+            then(onFulfilled, onRejected) {
+              const child = new AzPromise(noop);
+              handle(this, {
+                f: typeof onFulfilled === "function" ? onFulfilled : null,
+                r: typeof onRejected === "function" ? onRejected : null,
+                c: child,
+              });
+              return child;
+            }
+            catch(onRejected) {
+              return this.then(undefined, onRejected);
+            }
+            finally(onFinally) {
+              if (typeof onFinally !== "function") return this.then(onFinally, onFinally);
+              return this.then(
+                v => AzPromise.resolve(onFinally()).then(() => v),
+                e => AzPromise.resolve(onFinally()).then(() => { throw e; })
+              );
+            }
+            static resolve(val) {
+              if (val instanceof AzPromise) return val;
+              const p = new AzPromise(noop);
+              resolve(p, val);
+              return p;
+            }
+            static reject(reason) {
+              const p = new AzPromise(noop);
+              settle(p, 2, reason);
+              return p;
+            }
+            static withResolvers() {
+              let res, rej;
+              const promise = new AzPromise((resolveFn, rejectFn) => { res = resolveFn; rej = rejectFn; });
+              return { promise, resolve: res, reject: rej };
+            }
+            static all(iterable) {
+              return new AzPromise((resolveFn, rejectFn) => {
+                const items = Array.from(iterable);
+                const len = items.length;
+                if (len === 0) { resolveFn([]); return; }
+                const out = new Array(len);
+                let rem = len;
+                for (let i = 0; i < len; i++) {
+                  AzPromise.resolve(items[i]).then(v => {
+                    out[i] = v;
+                    if (--rem === 0) resolveFn(out);
+                  }, rejectFn);
+                }
+              });
+            }
+            static allSettled(iterable) {
+              return new AzPromise(resolveFn => {
+                const items = Array.from(iterable);
+                const len = items.length;
+                if (len === 0) { resolveFn([]); return; }
+                const out = new Array(len);
+                let rem = len;
+                for (let i = 0; i < len; i++) {
+                  AzPromise.resolve(items[i]).then(
+                    value => { out[i] = { status: "fulfilled", value }; if (--rem === 0) resolveFn(out); },
+                    reason => { out[i] = { status: "rejected", reason }; if (--rem === 0) resolveFn(out); }
+                  );
+                }
+              });
+            }
+            static race(iterable) {
+              return new AzPromise((resolveFn, rejectFn) => {
+                for (const item of Array.from(iterable)) {
+                  AzPromise.resolve(item).then(resolveFn, rejectFn);
+                }
+              });
+            }
+            static any(iterable) {
+              return new AzPromise((resolveFn, rejectFn) => {
+                const items = Array.from(iterable);
+                const len = items.length;
+                if (len === 0) { rejectFn(new AggregateError([], "All promises were rejected")); return; }
+                const errs = new Array(len);
+                let rem = len;
+                for (let i = 0; i < len; i++) {
+                  AzPromise.resolve(items[i]).then(resolveFn, e => {
+                    errs[i] = e;
+                    if (--rem === 0) rejectFn(new AggregateError(errs, "All promises were rejected"));
+                  });
+                }
+              });
+            }
+          }
+          globalThis.Promise = AzPromise;
+        })();
+        (() => {
+          const timers = new Map();
+          let nextRafId = 1;
+          globalThis.requestAnimationFrame = callback => {
+            if (typeof callback !== "function") {
+              throw new TypeError("requestAnimationFrame requires a callback function");
+            }
+            const id = nextRafId++;
+            const handle = setTimeout(() => {
+              timers.delete(id);
+              callback(globalThis.performance ? globalThis.performance.now() : Date.now());
+            }, 16);
+            timers.set(id, handle);
+            return id;
+          };
+          globalThis.cancelAnimationFrame = id => {
+            const handle = timers.get(id);
+            if (handle !== undefined) {
+              timers.delete(id);
+              clearTimeout(handle);
+            }
+          };
+        })();
         if (!globalThis.setInterval) {
           const intervals = new Map(); let nextInterval = 1;
           globalThis.setInterval = (callback, delay, ...args) => {
@@ -279,8 +789,8 @@ fn initialize_preview_runtime(document: &mut EkojitDocument) -> Result<(), Strin
         globalThis.clearInterval = globalThis.clearInterval || globalThis.clearTimeout;
         globalThis.requestIdleCallback = globalThis.requestIdleCallback || (callback => setTimeout(() => callback({didTimeout:false,timeRemaining:()=>0}), 1));
         globalThis.cancelIdleCallback = globalThis.cancelIdleCallback || globalThis.clearTimeout;
-        globalThis.ResizeObserver = globalThis.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
-        globalThis.IntersectionObserver = globalThis.IntersectionObserver || class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+        globalThis.ResizeObserver = class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
+        globalThis.IntersectionObserver = class IntersectionObserver { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
         globalThis.PerformanceObserver = globalThis.PerformanceObserver || class { observe() {} disconnect() {} takeRecords() { return []; } };
         globalThis.performance = globalThis.performance || (() => { const t0 = Date.now(); return { timeOrigin: t0, now: () => Date.now() - t0, mark: () => {}, measure: () => {}, getEntries: () => [], getEntriesByType: () => [], getEntriesByName: () => [], clearMarks: () => {}, clearMeasures: () => {} }; })();
         globalThis.CSS = globalThis.CSS || {}; globalThis.CSS.supports = globalThis.CSS.supports || (() => false);
@@ -291,11 +801,12 @@ fn initialize_preview_runtime(document: &mut EkojitDocument) -> Result<(), Strin
         globalThis.encodeURIComponent = globalThis.encodeURIComponent || encodeURI;
         globalThis.decodeURIComponent = globalThis.decodeURIComponent || decodeURI;
     "#;
-    document.eval_source(Arc::new(PageSource {
-        text: Arc::from(prelude),
-        url: Arc::from("preview:compatibility"),
-    }))
-    .map_err(|error| format!("could not evaluate preview compatibility prelude: {error}"))?;
+    document
+        .eval_source(Arc::new(PageSource {
+            text: Arc::from(prelude),
+            url: Arc::from("preview:compatibility"),
+        }))
+        .map_err(|error| format!("could not evaluate preview compatibility prelude: {error}"))?;
     Ok(())
 }
 
@@ -304,12 +815,23 @@ fn create_document(url: &str) -> Result<PreviewBlitzDocument, String> {
     let css = decompress_utf8(EMBEDDED_CSS_BROTLI, "CSS")?;
     trace("CSS Brotli decompression completed");
     let html = EMBEDDED_SHELL_HTML.replacen(EMBEDDED_CSS_MARKER, &css, 1);
-    let config = DocumentConfig { base_url: Some(url.into()), ..DocumentConfig::default() };
-    let mut document = EkojitDocument::from_html(Arc::from(html), config, NativePageDefect::None).map_err(|error| error.to_string())?;
+    let config = DocumentConfig {
+        base_url: Some(url.into()),
+        ..DocumentConfig::default()
+    };
+    let mut document = EkojitDocument::from_html(Arc::from(html), config, NativePageDefect::None)
+        .map_err(|error| error.to_string())?;
     initialize_preview_runtime(&mut document)?;
     document.set_script_fetcher(EmbeddedScriptFetcher);
     trace("document parsing completed");
-    Ok(PreviewBlitzDocument { document, poll_hooks: Vec::new(), window_waker: None })
+    Ok(PreviewBlitzDocument {
+        document,
+        poll_hooks: Vec::new(),
+        window_waker: None,
+        budget_failure_logged: false,
+        logged_runtime_error_seq: 0,
+        logged_console_seq: 0,
+    })
 }
 
 fn create_dist_document(dist: &std::path::Path, url: &str) -> Result<PreviewBlitzDocument, String> {
@@ -386,8 +908,18 @@ fn create_dist_document(dist: &std::path::Path, url: &str) -> Result<PreviewBlit
     let mut document = EkojitDocument::from_html(Arc::from(html), config, NativePageDefect::None)
         .map_err(|error| error.to_string())?;
     initialize_preview_runtime(&mut document)?;
-    document.set_script_fetcher(CapturedScriptFetcher { url: script_url, javascript });
-    Ok(PreviewBlitzDocument { document, poll_hooks: Vec::new(), window_waker: None })
+    document.set_script_fetcher(CapturedScriptFetcher {
+        url: script_url,
+        javascript,
+    });
+    Ok(PreviewBlitzDocument {
+        document,
+        poll_hooks: Vec::new(),
+        window_waker: None,
+        budget_failure_logged: false,
+        logged_runtime_error_seq: 0,
+        logged_console_seq: 0,
+    })
 }
 
 #[cfg(all(not(test), feature = "capture"))]
@@ -663,12 +1195,24 @@ fn main() {
         Some(dist) => {
             let dist = std::path::PathBuf::from(dist);
             trace(&format!("preview dist: {}", dist.display()));
-            set_document_factory(move |url| create_dist_document(&dist, url).map(|doc| izumo::ApplicationDocument::new(Box::new(doc), Arc::new(PreviewDocumentHost))));
+            set_document_factory(move |url| {
+                create_dist_document(&dist, url).map(|doc| {
+                    izumo::ApplicationDocument::new(Box::new(doc), Arc::new(PreviewDocumentHost))
+                })
+            });
         }
-        None => set_document_factory(|url| create_document(url).map(|doc| izumo::ApplicationDocument::new(Box::new(doc), Arc::new(PreviewDocumentHost)))),
+        None => set_document_factory(|url| {
+            create_document(url).map(|doc| {
+                izumo::ApplicationDocument::new(Box::new(doc), Arc::new(PreviewDocumentHost))
+            })
+        }),
     }
     #[cfg(test)]
-    set_document_factory(|url| create_document(url).map(|doc| izumo::ApplicationDocument::new(Box::new(doc), Arc::new(PreviewDocumentHost))));
+    set_document_factory(|url| {
+        create_document(url).map(|doc| {
+            izumo::ApplicationDocument::new(Box::new(doc), Arc::new(PreviewDocumentHost))
+        })
+    });
     trace("document factory configured");
 
     let context = tauri::generate_context!("tauri.conf.json");
@@ -822,12 +1366,15 @@ mod tests {
 
     #[test]
     fn dist_document_initializes_preview_runtime_budget_and_shims_before_scripts() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/preview-runtime");
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/preview-runtime");
 
         let base = "https://preview.example.test/app/";
         let mut document = create_dist_document(&root, base).unwrap();
-        assert_eq!(document.document.initial_script_budget(), std::time::Duration::from_secs(60));
+        assert_eq!(
+            document.document.initial_script_budget(),
+            std::time::Duration::from_secs(60)
+        );
         assert_eq!(document.document.inner().url().as_str(), base);
         assert_eq!(
             document.external_script_urls().first().map(Url::as_str),
@@ -835,6 +1382,9 @@ mod tests {
         );
 
         document.execute_scripts();
-        assert_eq!(document.eval_json("globalThis.__previewCompatAtActivation"), Ok(serde_json::Value::Bool(true)));
+        assert_eq!(
+            document.eval_json("globalThis.__previewCompatAtActivation"),
+            Ok(serde_json::Value::Bool(true))
+        );
     }
 }
