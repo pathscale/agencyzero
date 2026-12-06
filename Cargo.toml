@@ -167,9 +167,6 @@ ps-stylo-taffy = { path = "../ps-blitz/packages/stylo_taffy" }
 ps-accesskit-xplat = { path = "../ps-blitz/packages/accesskit_xplat" }
 dom-abi = { path = "../ps-blitz/packages/dom-abi" }
 ps-object = { path = "../ps-object-rs" }
-ps-anyrender-vello = { path = "../ps-anyrender/crates/anyrender_vello" }
-ps-anyrender = { path = "../ps-anyrender/crates/anyrender" }
-ps-wgpu-context = { path = "../ps-anyrender/crates/wgpu_context" }
 ps-vello = { path = "../ps-vello/vello" }
 ps-vello-encoding = { path = "../ps-vello/vello_encoding" }
 ps-vello-shaders = { path = "../ps-vello/vello_shaders" }
