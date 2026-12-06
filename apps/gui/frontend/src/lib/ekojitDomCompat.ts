@@ -65,6 +65,10 @@ const NATIVE_ELEMENT_EVENTS = new Set([
   "open",
   "message",
   "resize",
+  // Scroll listeners live on a handful of long-lived containers, never rows,
+  // so they cannot exhaust retained roots. Routing them through the delegated
+  // flush starved Settings' deferred sections of scroll events.
+  "scroll",
 ]);
 
 export function installEkojitDomCompat(): void {
@@ -435,12 +439,8 @@ export function installEkojitDomCompat(): void {
       if (!types.has("__scroll:wheel")) {
         types.add("__scroll:wheel");
         const flushChangedScrollers = () => {
-          const root = doc.documentElement || doc.body;
           for (const scroller of Array.from(scrollElements)) {
-            if (root && !root.contains(scroller)) {
-              scrollElements.delete(scroller);
-              continue;
-            }
+            if (!(scroller as unknown as { isConnected?: boolean }).isConnected) continue;
             let curTop = 0;
             try {
               curTop = scroller.scrollTop || 0;

@@ -880,6 +880,7 @@ export function SettingsTab(): JSX.Element {
             id="settings-section-agents"
             icon="shield"
             title={tx("Agents")}
+            searchTerms={["Agent check generation"]}
             hint={tx("detected from the installed CLIs, not from configuration")}
           >
             <For each={state.agents}>{(agent) => <AgentRow status={agent} />}</For>
@@ -1051,6 +1052,7 @@ export function SettingsTab(): JSX.Element {
             id="settings-section-models"
             icon="sliders-horizontal"
             title={tx("Models")}
+            searchTerms={["Model refresh generation", tx("Re-read from the CLIs"), tx("make default")]}
             hint={tx("what each picker offers")}
           >
             <For each={state.models}>
@@ -1085,6 +1087,7 @@ export function SettingsTab(): JSX.Element {
             id="settings-section-task-manager"
             icon="list-checks"
             title={tx("Task Manager")}
+            searchTerms={[tx("Task manager model"), tx("Task manager effort")]}
             hint={tx("the Home conversation that keeps the lists in order")}
           >
             <Row label={tx("Agent")}>
@@ -1564,6 +1567,7 @@ export function SettingsTab(): JSX.Element {
 
           <Section
             id="settings-section-data"
+            searchTerms={[tx("Use the default")]}
             icon="folder"
             title={tx("Data")}
             hint={tx("where projects, items and messages are stored")}
