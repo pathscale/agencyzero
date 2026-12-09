@@ -100,6 +100,17 @@ fn from_proxy(provider: ProviderAccountUsage) -> Result<Option<AgentQuota>, Stri
     };
 
     if !provider.supported {
+        if agent == Agent::ClaudeApi {
+            quota.detail = provider
+                .error
+                .filter(|e| !e.trim().is_empty())
+                .unwrap_or_else(|| {
+                    "Anthropic API spend needs ANTHROPIC_ADMIN_API_KEY configured \
+                     for AgencyProxy."
+                        .into()
+                });
+            return Ok(Some(quota));
+        }
         quota.detail = match agent {
             Agent::Claude | Agent::ClaudeApi => {
                 "Claude reports quota only during a run, as a rate limit. \
@@ -116,6 +127,27 @@ fn from_proxy(provider: ProviderAccountUsage) -> Result<Option<AgentQuota>, Stri
     }
 
     match provider.usage {
+        // agency-proxy 0.1.14 reports Anthropic API spend as a cost report,
+        // not an `AccountUsage`.
+        Some(value) if agent == Agent::ClaudeApi => {
+            quota.plan = Some("Anthropic API".into());
+            quota.credit_balance = value
+                .get("totalCostUsd30d")
+                .and_then(|v| v.as_f64())
+                .map(|usd| format!("${usd:.2} (30d spend)"));
+            let mut notes = Vec::new();
+            if let Some(start) = value.get("startingAt").and_then(|v| v.as_str()) {
+                notes.push(format!("Since {start}."));
+            }
+            if value
+                .get("nonUsdOrUnparsedAmountsExcluded")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                notes.push("Non-USD or unparsed amounts are excluded.".into());
+            }
+            quota.detail = notes.join(" ");
+        }
         Some(value) => {
             let usage: agent_abstraction::AccountUsage = serde_json::from_value(value)
                 .map_err(|error| format!("AgencyProxy returned invalid account usage: {error}"))?;

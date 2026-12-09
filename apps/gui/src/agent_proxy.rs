@@ -1000,40 +1000,31 @@ fn try_spawn_secret_managed_proxy(
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "prd".into());
-    let binding = std::env::var("AZ_PROXY_SECRET_BINDING")
+    let explicit = std::env::var("AZ_PROXY_SECRET_BINDING")
         .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "claude-api:agent-accounts/ANTHROPIC_API_KEY".into());
+        .filter(|v| !v.trim().is_empty());
     let socket_str = socket_path.to_str()?;
 
-    let mut render = Command::new(&secrets_bin);
-    render
-        .args([
-            "render-agency-proxy-config",
-            "--config",
+    // An explicit binding is used as-is. Otherwise try the API key plus the
+    // admin key (cost reports), then fall back to the API key alone when the
+    // admin key is not in Doppler and the render fails.
+    let mut payload = match explicit {
+        Some(binding) => render_proxy_config(&secrets_bin, &doppler_config, socket_str, &binding)?,
+        None => render_proxy_config(
+            &secrets_bin,
             &doppler_config,
-            "--socket",
             socket_str,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    for entry in binding.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        render.args(["--env", entry]);
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        render.env("PATH", path);
-    }
-    let mut render_child = render.spawn().ok()?;
-    let mut pipe = render_child.stdout.take()?;
-    let mut payload = Vec::new();
-    let read_ok = pipe.read_to_end(&mut payload).is_ok();
-    drop(pipe);
-    let status = render_child.wait().ok()?;
-    if !read_ok || !status.success() || payload.is_empty() {
-        payload.fill(0);
-        return None;
-    }
+            "claude-api:agent-accounts/ANTHROPIC_API_KEY,claude-api:agent-accounts/ANTHROPIC_ADMIN_API_KEY",
+        )
+        .or_else(|| {
+            render_proxy_config(
+                &secrets_bin,
+                &doppler_config,
+                socket_str,
+                "claude-api:agent-accounts/ANTHROPIC_API_KEY",
+            )
+        })?,
+    };
 
     let mut command = Command::new(binary);
     command
@@ -1067,6 +1058,45 @@ fn try_spawn_secret_managed_proxy(
         child,
         format!("agent-secrets-cli --config {doppler_config}"),
     ))
+}
+
+/// Render the proxy config for a comma-separated `--env` binding list.
+/// `None` when the CLI cannot run or exits non-zero (a missing secret).
+fn render_proxy_config(
+    secrets_bin: &Path,
+    doppler_config: &str,
+    socket_str: &str,
+    binding: &str,
+) -> Option<Vec<u8>> {
+    let mut render = Command::new(secrets_bin);
+    render
+        .args([
+            "render-agency-proxy-config",
+            "--config",
+            doppler_config,
+            "--socket",
+            socket_str,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for entry in binding.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        render.args(["--env", entry]);
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        render.env("PATH", path);
+    }
+    let mut render_child = render.spawn().ok()?;
+    let mut pipe = render_child.stdout.take()?;
+    let mut payload = Vec::new();
+    let read_ok = pipe.read_to_end(&mut payload).is_ok();
+    drop(pipe);
+    let status = render_child.wait().ok()?;
+    if !read_ok || !status.success() || payload.is_empty() {
+        payload.fill(0);
+        return None;
+    }
+    Some(payload)
 }
 
 fn proxy_binary(configured: Option<&Path>) -> Result<PathBuf, String> {

@@ -179,6 +179,7 @@ pub async fn detect_all(
             account: None,
             plan: None,
             login_hint: String::new(),
+            models: Vec::new(),
         }) {
             statuses.push(status);
         }
@@ -381,6 +382,7 @@ mod tests {
             account: None,
             plan: None,
             login_hint: String::new(),
+            models: Vec::new(),
         })
         .expect("known provider maps");
         assert_eq!(status.state, "missing");
