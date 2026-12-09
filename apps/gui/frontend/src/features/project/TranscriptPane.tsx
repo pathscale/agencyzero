@@ -106,6 +106,20 @@ export function noteTranscriptChromeChanged(): void {
   bumpChromeRevision((value) => value + 1);
 }
 
+/*
+ * The owner just sent a message in this project: show it.
+ *
+ * Sending is the strongest "I am here" signal there is, so it re-pins even a
+ * reader who had scrolled up, and a window that had slid away from the tail is
+ * handed back to it so the new row actually mounts. Keyed by project because
+ * every open project mounts its own pane.
+ */
+const [tailRequest, setTailRequest] = createSignal<{ id: string; n: number }>({ id: "", n: 0 });
+
+export function requestTranscriptTail(projectId: string): void {
+  setTailRequest((prev) => ({ id: projectId, n: prev.n + 1 }));
+}
+
 /** The visible tail mounted on entry; earlier rows remain behind the reveal control. */
 const INITIAL_VISIBLE_ENTRIES = 4;
 
@@ -278,12 +292,25 @@ export function TranscriptPane(props: {
    */
   const [windowEdge, setWindowEdge] = createSignal<string | undefined>();
   let lastScrollTop = 0;
-  let userScrollIntent = false;
+  /*
+   * When the owner last touched the scroller, not a boolean.
+   *
+   * A wheel tick or pointer press at the bottom produces no scroll event (there
+   * is nowhere to go), so a boolean stayed set until some later event consumed
+   * it. That event was usually a layout one: the reply streaming in grows the
+   * content, Blitz dispatches a scroll with `toTail > TAIL_SLACK`, and the stale
+   * intent turned it into "the reader scrolled away", which unpinned the
+   * transcript right as the message was sent. Intent now expires.
+   */
+  let userScrollIntentAt = Number.NEGATIVE_INFINITY;
+  const INTENT_WINDOW_MS = 250;
+  const now = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const hasScrollIntent = (): boolean => now() - userScrollIntentAt < INTENT_WINDOW_MS;
   let slidingWindow = false;
   let revealFrame: number | undefined;
   let revealStepTimer: number | undefined;
   const markScrollIntent = (): void => {
-    userScrollIntent = true;
+    userScrollIntentAt = now();
   };
   /*
    * Move the mounted window, then put the reader back where they were.
@@ -429,24 +456,29 @@ export function TranscriptPane(props: {
   };
   const trackScroll = (): void => {
     const top = scroller.scrollTop;
-    const ownerIntent = userScrollIntent;
+    const ownerIntent = hasScrollIntent();
     const view = visibleTimeline();
     const toTail = scroller.scrollHeight - top - scroller.clientHeight;
+    const movedUp = top < lastScrollTop - 1;
     // Reaching the bottom of a slid window is not reaching the conversation:
     // pinning there would follow a tail that is not mounted, leaving the
     // transcript apparently frozen on old messages while it claims to be live.
     if (toTail <= TAIL_SLACK && view.trailing === 0) {
       setPinned(true);
-    } else if (top < lastScrollTop - 1 && ownerIntent) {
+    } else if (movedUp && ownerIntent) {
       // Only owner input disengages tail following. Window resizing and text
       // reflow can clamp scrollTop upward and dispatch a scroll event of their
       // own; treating that as reading intent is the intermittent jump that
       // leaves an otherwise pinned transcript just above the bottom.
       setPinned(false);
     }
-    userScrollIntent = false;
+    userScrollIntentAt = Number.NEGATIVE_INFINITY;
     lastScrollTop = top;
-    if (ownerIntent && toTail > TAIL_SLACK) rememberReaderPosition(top);
+    // A pinned transcript that content grew under is not a reader position:
+    // recording one here is what silently unpinned it (position 0 is "pinned").
+    if (ownerIntent && toTail > TAIL_SLACK && (movedUp || !untrack(pinned))) {
+      rememberReaderPosition(top);
+    }
     if (shouldRevealEarlier(top, view.hidden, ownerIntent)) revealEarlier();
     else if (shouldRevealLater(toTail, view.trailing, ownerIntent)) revealLater();
   };
@@ -505,7 +537,7 @@ export function TranscriptPane(props: {
     }
     event.preventDefault();
     const previous = scroller.scrollTop;
-    userScrollIntent = true;
+    markScrollIntent();
     scroller.scrollTop = Math.max(0, Math.min(max, target));
     // A keyboard navigation command is owner intent by definition. Do not make
     // it depend on a later scroll event or on `lastScrollTop` having observed
@@ -631,6 +663,23 @@ export function TranscriptPane(props: {
     () => {
       chromeRevision();
       followTail();
+    },
+    () => {},
+  );
+  // A send from this project's composer: pin, drop any slid window, and follow.
+  // `followTail` retries across two frames, which covers Blitz finishing the new
+  // row's layout a frame after the DOM commit.
+  createEffect(
+    () => {
+      const request = tailRequest();
+      if (request.n === 0 || request.id !== props.project.id) return;
+      untrack(() => {
+        userScrollIntentAt = Number.NEGATIVE_INFINITY;
+        if (windowEdge() !== undefined) setWindowEdge(undefined);
+        setPinned(true);
+        flush();
+        followTail();
+      });
     },
     () => {},
   );

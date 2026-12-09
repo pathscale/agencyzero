@@ -6,7 +6,11 @@ import { Icon } from "~/components/Icon";
 import { Panel } from "~/components/Panel";
 import { Composer } from "~/features/project/Composer";
 import { copyText } from "~/features/project/MessageBody";
-import { noteTranscriptChromeChanged, TranscriptPane } from "~/features/project/TranscriptPane";
+import {
+  noteTranscriptChromeChanged,
+  requestTranscriptTail,
+  TranscriptPane,
+} from "~/features/project/TranscriptPane";
 import { providerUsageLabel } from "~/features/shell/UsageReadout";
 import { AGENT_LABELS } from "~/lib/labels";
 import { describeError, log } from "~/lib/log";
@@ -620,9 +624,10 @@ export function ProjectTab(props: { tab: Tab; project: Project }): JSX.Element {
               replyQuestion={replyQuestion()}
               replyQuestionNumber={replyQuestionNumber()}
               onCancelQuestionReply={() => actions.clearQuestionReply(props.project.id)}
-              onSend={(body, study, replyQuestionId) =>
-                actions.send(props.project.id, body, study, replyQuestionId)
-              }
+              onSend={(body, study, replyQuestionId) => {
+                requestTranscriptTail(props.project.id);
+                return actions.send(props.project.id, body, study, replyQuestionId);
+              }}
             />
           </div>
         </Panel>
