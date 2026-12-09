@@ -773,113 +773,117 @@ export function SettingsTab(): JSX.Element {
                 {state.agencyProxy?.socket ?? tx("checking the local endpoint")}
               </span>
             </Row>
-            <div class="flex flex-wrap items-center justify-end gap-2 px-3.5 py-2.5">
-              <span
-                role="status"
-                aria-label={tx("AgencyProxy refresh generation {count}", {
-                  count: proxyRefreshGeneration(),
-                })}
-                class="sr-only"
-              >
-                {tx("AgencyProxy refresh generation {count}", {
-                  count: proxyRefreshGeneration(),
-                })}
-              </span>
-              <Show when={proxyNote()}>
-                <span class="mr-auto text-az-muted text-ui-caption">{proxyNote()}</span>
-              </Show>
-              <Button
-                id="settings-proxy-refresh"
-                type="button"
-                title={tx("Refresh AgencyProxy status")}
-                aria-label={tx("Refresh AgencyProxy status")}
-                disabled={proxyAction() !== null || !isLive("getAgentProxyStatus")}
-                onClick={refreshProxy}
-                class="flex size-8 items-center justify-center rounded-lg border border-az-hairline-strong text-az-muted transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Icon
-                  name="refresh-cw"
-                  class={`text-ui-body ${proxyAction() === "refresh" ? "animate-spin" : ""}`}
-                />
-              </Button>
-              <Button
-                id="settings-proxy-restart"
-                type="button"
-                aria-label={
-                  state.agencyProxy?.connected === false
-                    ? tx("Start AgencyProxy")
-                    : (state.agencyProxy?.activeRuns ?? 0) > 0
-                      ? tx("Wait and restart AgencyProxy")
-                      : tx("Restart AgencyProxy")
-                }
-                disabled={proxyAction() !== null || !isLive("restartAgentProxy")}
-                onClick={() => restartProxy("drain")}
-                class="rounded-lg border border-warning/40 px-3 py-[5px] text-ui-label text-warning transition-colors hover:border-warning hover:bg-warning/8 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {/*
-                 * The spans on these three captions are load-bearing, not
-                 * markup for its own sake.
-                 *
-                 * A reactive expression placed directly inside a Layout
-                 * component updates once and then freezes: the compiler's
-                 * `children` is a memo built on first read and owned by
-                 * whichever effect reads it first, and that effect disposes
-                 * it when it re-runs. These captions each have three
-                 * states, so the second change is the one that silently
-                 * does not happen and the button then lies about what it
-                 * will do. A plain element in between keeps the memo from
-                 * tracking the signal at all, so the text updates through
-                 * the span's own effect. Section 8 of
-                 * SOLID-LAYOUTS-ISSUES.md; remove once the memo is built
-                 * under the component's own owner.
-                 */}
-                <span>
-                  {proxyAction() === "drain"
-                    ? tx("Waiting…")
-                    : state.agencyProxy?.connected === false
-                      ? tx("Start")
-                      : (state.agencyProxy?.activeRuns ?? 0) > 0
-                        ? tx("Wait & restart")
-                        : tx("Restart")}
+            <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+              <div class="min-w-0 flex-1">
+                <span
+                  role="status"
+                  aria-label={tx("AgencyProxy refresh generation {count}", {
+                    count: proxyRefreshGeneration(),
+                  })}
+                  class="sr-only"
+                >
+                  {tx("AgencyProxy refresh generation {count}", {
+                    count: proxyRefreshGeneration(),
+                  })}
                 </span>
-              </Button>
-              <Show when={state.agencyProxy?.connected && isLive("stopAgentProxy")}>
+                <Show when={proxyNote()}>
+                  <span class="text-az-muted text-ui-caption">{proxyNote()}</span>
+                </Show>
+              </div>
+              <div class="flex shrink-0 flex-wrap items-center gap-2">
                 <Button
-                  id="settings-proxy-stop"
+                  id="settings-proxy-refresh"
                   type="button"
-                  aria-label={tx("Stop AgencyProxy")}
-                  disabled={proxyAction() !== null}
-                  onClick={stopProxy}
-                  class="rounded-lg border border-az-hairline-strong px-3 py-[5px] text-az-muted text-ui-label transition-colors hover:border-error hover:text-error disabled:cursor-not-allowed disabled:opacity-40"
+                  title={tx("Refresh AgencyProxy status")}
+                  aria-label={tx("Refresh AgencyProxy status")}
+                  disabled={proxyAction() !== null || !isLive("getAgentProxyStatus")}
+                  onClick={refreshProxy}
+                  class="flex size-8 items-center justify-center rounded-lg border border-az-hairline-strong text-az-muted transition-colors hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  <span>
-                    {proxyAction() === "stop" && (state.agencyProxy?.activeRuns ?? 0) > 0
-                      ? tx("Waiting…")
-                      : proxyAction() === "stop"
-                        ? tx("Stopping…")
-                        : tx("Stop")}
-                  </span>
+                  <Icon
+                    name="refresh-cw"
+                    class={`text-ui-body ${proxyAction() === "refresh" ? "animate-spin" : ""}`}
+                  />
                 </Button>
-              </Show>
-              <Show when={(state.agencyProxy?.activeRuns ?? 0) > 0}>
                 <Button
-                  id="settings-proxy-terminate-restart"
+                  id="settings-proxy-restart"
                   type="button"
-                  disabled={proxyAction() !== null || !isLive("restartAgentProxy")}
-                  onClick={() =>
-                    terminateArmed() ? restartProxy("terminate") : setTerminateArmed(true)
+                  aria-label={
+                    state.agencyProxy?.connected === false
+                      ? tx("Start AgencyProxy")
+                      : (state.agencyProxy?.activeRuns ?? 0) > 0
+                        ? tx("Wait and restart AgencyProxy")
+                        : tx("Restart AgencyProxy")
                   }
-                  class="rounded-lg border border-error/40 px-3 py-[5px] text-error text-ui-label transition-colors hover:border-error hover:bg-error/8 disabled:cursor-not-allowed disabled:opacity-40"
+                  disabled={proxyAction() !== null || !isLive("restartAgentProxy")}
+                  onClick={() => restartProxy("drain")}
+                  class="rounded-lg border border-warning/40 px-3 py-[5px] text-ui-label text-warning transition-colors hover:border-warning hover:bg-warning/8 disabled:cursor-not-allowed disabled:opacity-40"
                 >
+                  {/*
+                   * The spans on these three captions are load-bearing, not
+                   * markup for its own sake.
+                   *
+                   * A reactive expression placed directly inside a Layout
+                   * component updates once and then freezes: the compiler's
+                   * `children` is a memo built on first read and owned by
+                   * whichever effect reads it first, and that effect disposes
+                   * it when it re-runs. These captions each have three
+                   * states, so the second change is the one that silently
+                   * does not happen and the button then lies about what it
+                   * will do. A plain element in between keeps the memo from
+                   * tracking the signal at all, so the text updates through
+                   * the span's own effect. Section 8 of
+                   * SOLID-LAYOUTS-ISSUES.md; remove once the memo is built
+                   * under the component's own owner.
+                   */}
                   <span>
-                    {proxyAction() === "terminate"
-                      ? tx("Terminating…")
-                      : terminateArmed()
-                        ? tx("Confirm terminate & restart")
-                        : tx("Terminate & restart")}
+                    {proxyAction() === "drain"
+                      ? tx("Waiting…")
+                      : state.agencyProxy?.connected === false
+                        ? tx("Start")
+                        : (state.agencyProxy?.activeRuns ?? 0) > 0
+                          ? tx("Wait & restart")
+                          : tx("Restart")}
                   </span>
                 </Button>
-              </Show>
+                <Show when={state.agencyProxy?.connected && isLive("stopAgentProxy")}>
+                  <Button
+                    id="settings-proxy-stop"
+                    type="button"
+                    aria-label={tx("Stop AgencyProxy")}
+                    disabled={proxyAction() !== null}
+                    onClick={stopProxy}
+                    class="rounded-lg border border-az-hairline-strong px-3 py-[5px] text-az-muted text-ui-label transition-colors hover:border-error hover:text-error disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <span>
+                      {proxyAction() === "stop" && (state.agencyProxy?.activeRuns ?? 0) > 0
+                        ? tx("Waiting…")
+                        : proxyAction() === "stop"
+                          ? tx("Stopping…")
+                          : tx("Stop")}
+                    </span>
+                  </Button>
+                </Show>
+                <Show when={(state.agencyProxy?.activeRuns ?? 0) > 0}>
+                  <Button
+                    id="settings-proxy-terminate-restart"
+                    type="button"
+                    disabled={proxyAction() !== null || !isLive("restartAgentProxy")}
+                    onClick={() =>
+                      terminateArmed() ? restartProxy("terminate") : setTerminateArmed(true)
+                    }
+                    class="rounded-lg border border-error/40 px-3 py-[5px] text-error text-ui-label transition-colors hover:border-error hover:bg-error/8 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <span>
+                      {proxyAction() === "terminate"
+                        ? tx("Terminating…")
+                        : terminateArmed()
+                          ? tx("Confirm terminate & restart")
+                          : tx("Terminate & restart")}
+                    </span>
+                  </Button>
+                </Show>
+              </div>
             </div>
           </Section>
 
